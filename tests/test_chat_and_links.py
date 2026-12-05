@@ -319,9 +319,9 @@ def test_open_project_is_known_to_the_chat(ui, monkeypatch):
     cid = new_conv(ui)
     seen = script_ollama(monkeypatch, [say("ok"), say("ok")])
     ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"text": "go deeper", "project_id": p["id"]})
-    assert 'project "Oven range" open on screen' in seen[0]["messages"][0]["content"]
+    assert "project \"Oven range\" open on screen right now" in seen[0]["messages"][0]["content"]
     ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"text": "hi"})
-    assert "open on screen" not in seen[1]["messages"][0]["content"]
+    assert "open on screen right now" not in seen[1]["messages"][0]["content"]
 
 
 def test_confirmed_proposal_reports_the_project_id_for_opening(ui, monkeypatch):
@@ -332,3 +332,45 @@ def test_confirmed_proposal_reports_the_project_id_for_opening(ui, monkeypatch):
     assert out["result"]["project_id"]
     conv = ui.open_ui("GET", f"/chat/conversations/{cid}").get_json()
     assert conv["proposals"][0]["result"]["project_id"] == out["result"]["project_id"]
+
+
+def _conv_for(ui, pid):
+    r = ui.open_ui("POST", "/chat/conversations", json={"project_id": pid})
+    return r.get_json()
+
+
+def test_each_project_has_its_own_chat_that_knows_the_project(ui, monkeypatch):
+    p = make(ui, "Shed", stages=["Plan", "Build"])
+    conv = _conv_for(ui, p["id"])
+    assert conv["project_id"] == p["id"] and conv["title"] == "Shed"
+    assert _conv_for(ui, p["id"])["id"] == conv["id"]  # reused, not duplicated
+    seen = script_ollama(monkeypatch, [say("ok")])
+    ui.open_ui("POST", f"/chat/conversations/{conv['id']}/messages", json={"text": "adjust the steps"})
+    assert 'project "Shed" open on screen right now' in seen[0]["messages"][0]["content"]
+
+
+def test_chat_can_reshape_steps_but_not_remove_filled_ones(ui, monkeypatch):
+    p = make(ui, "Shed", stages=["Plan", "Build", "Paint"])
+    sid = next(s["id"] for s in p["stages"] if s["name"] == "Build")
+    ui.open_ui("POST", f"/projects/{p['id']}/stages/{sid}/tasks", json={"text": "frame walls"})
+    conv = _conv_for(ui, p["id"])
+    script_ollama(monkeypatch, [
+        call("add_stage", project="Shed", name="Permits", position=1, notes="Check the setback rule", tasks=["Call the city"]),
+        call("move_step", project="Shed", stage="Paint", position=2),
+        call("remove_stage", project="Shed", stage="Build"),
+        say("Done."),
+    ])
+    ui.open_ui("POST", f"/chat/conversations/{conv['id']}/messages", json={"text": "restructure"})
+    got = ui.open_ui("GET", f"/projects/{p['id']}").get_json()
+    names = [s["name"] for s in got["stages"]]
+    assert names == ["Permits", "Paint", "Plan", "Build"]  # Build kept because it has a task
+    permits = got["stages"][0]
+    assert permits["notes"] == "Check the setback rule" and permits["tasks"][0]["text"] == "Call the city"
+
+
+def test_creating_a_project_binds_the_conversation_to_it(ui, monkeypatch):
+    cid = new_conv(ui)
+    script_ollama(monkeypatch, [call("propose_project", name="Oven", stages=["A", "B"]), say("ok")])
+    prop = talk(ui, cid, "new").get_json()["proposals"][0]
+    out = ui.open_ui("POST", f"/chat/proposals/{prop['id']}/confirm").get_json()
+    assert ui.open_ui("GET", f"/chat/conversations/{cid}").get_json()["project_id"] == out["result"]["project_id"]

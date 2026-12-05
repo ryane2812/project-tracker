@@ -217,6 +217,11 @@ def make_blueprint(name, source, is_api):
 
     @bp.post("/chat/conversations")
     def new_conversation():
+        pid = _body().get("project_id") if request.data else None
+        if pid is not None:
+            if not isinstance(pid, int) or isinstance(pid, bool):
+                raise service.Invalid("project_id must be a number")
+            return jsonify(chat.get_conversation(db(), chat.project_conversation(db(), pid))), 200
         return jsonify(chat.get_conversation(db(), chat.create_conversation(db()))), 201
 
     @bp.get("/chat/conversations/<int:cid>")

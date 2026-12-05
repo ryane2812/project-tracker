@@ -91,6 +91,9 @@ MIGRATIONS = [
     """
     ALTER TABLE messages ADD COLUMN thinking TEXT;
     """,
+    """
+    ALTER TABLE conversations ADD COLUMN project_id INTEGER;
+    """,
 ]
 
 

@@ -114,6 +114,7 @@ function route() {
 }
 function render() {
   const r = route();
+  if (r.name === 'detail' && $('#chat').classList.contains('open') && !(state.conv && state.conv.project_id === r.id)) useProjectConv(r.id).then(drawChat);
   $('#search').style.display = r.name === 'list' ? '' : 'none';
   ({ list: showList, detail: () => showDetail(r.id), archive: showArchive, settings: showSettings })[r.name]();
 }
@@ -291,7 +292,8 @@ function drawDetail() {
         h('span', { class: 'row nowrap' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing')),
         h('span', { class: 'pill ' + p.status }, p.status),
         p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
-        h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at))),
+        h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at)),
+        h('button', { class: 'btn sm primary', style: 'margin-left:auto', onclick: () => toggleChat(true) }, '💬 Chat about this project')),
       h('div', { class: 'strip-row' }, h('label', { for: 'd-next', class: 'inl' }, 'Next step'), next)),
     h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p)),
     h('div', { class: 'cols' },
@@ -547,13 +549,20 @@ async function toggleChat(open, prefill) {
   const el = $('#chat');
   const show = open === undefined ? !el.classList.contains('open') : open;
   el.classList.toggle('open', show);
+  document.body.classList.toggle('chat-open', show);
   if (!show) return;
   await loadConvs();
-  if (!state.conv) await newConv();
+  const r = route();
+  if (r.name === 'detail') await useProjectConv(r.id);
+  else if (!state.conv) await newConv();
   drawChat();
   if (prefill) $('#cin').value = prefill;
 }
 async function loadConvs() { try { state.convs = (await api('GET', '/chat/conversations')).conversations; } catch (e) { fail(e); } }
+async function useProjectConv(id) {
+  if (state.conv && state.conv.project_id === id) return;
+  try { state.conv = await api('POST', '/chat/conversations', { project_id: id }); await loadConvs(); } catch (e) { fail(e); }
+}
 async function newConv() { try { state.conv = await api('POST', '/chat/conversations'); await loadConvs(); drawChat(); } catch (e) { fail(e); } }
 async function openConv(id) { try { state.conv = await api('GET', '/chat/conversations/' + id); drawChat(); } catch (e) { fail(e); } }
 
@@ -564,7 +573,9 @@ function drawChat() {
   const msgs = h('div', { id: 'msgs' });
   if (c) {
     if (!c.messages.length && !c.proposals.length) msgs.append(h('p', { class: 'muted' },
-      (route().name === 'detail' ? 'This project is open, so you can say things like "help me break step 2 into tasks" or "what am I missing?". ' : '') + 'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.'));
+      (route().name === 'detail'
+        ? 'This chat is about this project. Try: "break step 2 into tasks", "add a permits step before Build", "move Paint earlier", or "what am I missing?". Tap 📷 to add a photo of notes.'
+        : 'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.')));
     c.messages.forEach((m) => {
       if (m.thinking) msgs.append(h('details', { class: 'think', open: true }, h('summary', {}, '💭 Thinking'), h('div', {}, m.thinking)));
       if ((m.text || '').trim()) msgs.append(h('div', { class: 'msg ' + m.role }, m.text));

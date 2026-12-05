@@ -35,6 +35,7 @@ Use the tools to read or change tracker data. Never invent projects, stages, not
 - For "what should I work on?" questions, use list_projects (for example sort by last_activity) and use only what the tracker contains: stage, next step, notes, recent activity, the ongoing flag, hoped-for dates and tags. Give a short ranked list with a one-line reason each, say when information is missing, and respect limits the owner states (a tag, time available). Only change the order through propose_reorder, which the owner must confirm.
 - Each step (stage) of a project can hold notes and a checklist of tasks. When the owner plans how to do a step, use add_step_task and add_step_note. When they say a task is finished, use complete_step_task.
 - A message that starts with "[Photo of notes" holds the owner's handwritten or printed notes, read from a picture by a vision model, so words may be misread (look for [?] marks and odd words). Work out what the notes are about with list_projects. If they belong to an existing project, call propose_project_update (new tasks, step notes, a next step, extra project notes). If they describe something new, call propose_project, putting any sub-steps and details in step_details. Nothing is saved until the owner confirms. Briefly say what you understood and name any words you were unsure of. If it is unclear which project they mean, ask.
+- When a project is open on screen and the owner asks to adjust its steps, make the changes directly with the step tools (add_stage with notes and tasks, rename_stage, move_step, set_current_stage, add_step_task, add_step_note, complete_step_task), then say in one or two lines what you changed. For a bigger rework, say the plan in one line, then do it. Ask only when it is truly unclear. You cannot remove a step that has notes or tasks, or delete any task; tell the owner to do that in the page.
 - Keep replies short and plain."""
 
 _PROJECT = {"type": "string", "description": "Project name (or id)"}
@@ -127,8 +128,20 @@ TOOLS = [
     _tool(
         "add_stage",
         "Insert a stage into a project.",
-        {"project": _PROJECT, "name": {"type": "string"}, "position": {"type": "integer", "description": "1-based position; default is the end"}},
+        {
+            "project": _PROJECT,
+            "name": {"type": "string"},
+            "position": {"type": "integer", "description": "1-based position; default is the end"},
+            "notes": {"type": "string", "description": "Optional notes for the new step"},
+            "tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional checklist tasks for the new step"},
+        },
         ["project", "name"],
+    ),
+    _tool(
+        "move_step",
+        "Move a step (stage) to another position in the project.",
+        {"project": _PROJECT, "stage": {"type": "string", "description": "Stage name or number"}, "position": {"type": "integer", "description": "1-based new position"}},
+        ["project", "stage", "position"],
     ),
     _tool("remove_stage", "Remove a stage from a project (a project keeps at least one stage).", {"project": _PROJECT, "stage": {"type": "string"}}, ["project", "stage"]),
     _tool("rename_stage", "Rename a stage.", {"project": _PROJECT, "stage": {"type": "string"}, "new_name": {"type": "string"}}, ["project", "stage", "new_name"]),
@@ -330,9 +343,26 @@ def _run(db, cid, name, a):
         pos = a.get("position")
         pos = pos - 1 if isinstance(pos, int) and not isinstance(pos, bool) else None
         p = S.insert_stage(db, pid, a.get("name"), pos, "chat")
+        new = next(st for st in p["stages"] if st["name"].lower() == str(a.get("name")).strip().lower())
+        if (a.get("notes") or "").strip():
+            S.set_stage_notes(db, pid, new["name"], a["notes"], "chat")
+        for t in a.get("tasks") or []:
+            if isinstance(t, str) and t.strip():
+                S.add_task(db, pid, new["name"], t, "chat")
+        p = S.get_project(db, pid, log_limit=0)
         return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Added stage "{a.get("name")}" to "{p["name"]}"'
+    if name == "move_step":
+        pid = _pid(db, a.get("project"))
+        pos = a.get("position")
+        if not isinstance(pos, int) or isinstance(pos, bool):
+            raise S.Invalid("position must be a number")
+        p = S.move_stage(db, pid, a.get("stage"), pos - 1, "chat")
+        return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Moved a step in "{p["name"]}"'
     if name == "remove_stage":
         pid = _pid(db, a.get("project"))
+        target = S.resolve_stage(S.get_project(db, pid, log_limit=0)["stages"], a.get("stage"))
+        if (target.get("notes") or "").strip() or target.get("tasks"):
+            raise S.Invalid("That step has notes or tasks, so only the owner can remove it from the project page. Tell them.")
         p = S.remove_stage(db, pid, a.get("stage"), "chat")
         return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Removed a stage from "{p["name"]}"'
     if name == "rename_stage":
@@ -388,20 +418,31 @@ def _run(db, cid, name, a):
 
 # ------------------------------------------------------------- conversations
 
-def create_conversation(db, title="New chat"):
+def create_conversation(db, title="New chat", project_id=None):
     stamp = service.now()
-    cid = db.execute("INSERT INTO conversations(title, created_at, updated_at) VALUES (?,?,?)", (title, stamp, stamp)).lastrowid
+    cid = db.execute(
+        "INSERT INTO conversations(title, created_at, updated_at, project_id) VALUES (?,?,?,?)", (title, stamp, stamp, project_id)
+    ).lastrowid
     db.commit()
     return cid
 
 
+def project_conversation(db, project_id):
+    """The chat that belongs to a project: the most recent one, or a new one."""
+    project = db.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
+    if project is None:
+        raise service.NotFound("Project not found")
+    row = db.execute("SELECT id FROM conversations WHERE project_id=? ORDER BY updated_at DESC, id DESC LIMIT 1", (project_id,)).fetchone()
+    return row["id"] if row else create_conversation(db, project["name"], project_id)
+
+
 def list_conversations(db):
-    rows = db.execute("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC LIMIT 100").fetchall()
+    rows = db.execute("SELECT id, title, updated_at, project_id FROM conversations ORDER BY updated_at DESC, id DESC LIMIT 100").fetchall()
     return [dict(r) for r in rows]
 
 
 def get_conversation(db, cid):
-    conv = db.execute("SELECT id, title, updated_at FROM conversations WHERE id=?", (cid,)).fetchone()
+    conv = db.execute("SELECT id, title, updated_at, project_id FROM conversations WHERE id=?", (cid,)).fetchone()
     if conv is None:
         raise service.NotFound("Conversation not found")
     messages = []
@@ -416,7 +457,7 @@ def get_conversation(db, cid):
     proposals = []
     for r in db.execute("SELECT id, kind, payload, status, result FROM proposals WHERE conversation_id=? ORDER BY id", (cid,)):
         proposals.append({"id": r["id"], "kind": r["kind"], "payload": json.loads(r["payload"]), "status": r["status"], "result": json.loads(r["result"]) if r["result"] else None})
-    return {"id": conv["id"], "title": conv["title"], "messages": messages, "proposals": proposals}
+    return {"id": conv["id"], "title": conv["title"], "project_id": conv["project_id"], "messages": messages, "proposals": proposals}
 
 
 def _store(db, cid, role, content="", tool_calls=None, tool_name=None, display=None, thinking=None):
@@ -575,7 +616,7 @@ def _transcribe(settings, images):
 def send_message(db, cid, text, images=None, project_id=None):
     images = _clean_images(images)
     text = service._text(text, "message", 4000, required=not images).strip()
-    conv = db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()
+    conv = db.execute("SELECT title, project_id FROM conversations WHERE id=?", (cid,)).fetchone()
     if conv is None:
         raise service.NotFound("Conversation not found")
     settings = service.get_settings(db)
@@ -587,6 +628,8 @@ def send_message(db, cid, text, images=None, project_id=None):
         db.execute("UPDATE conversations SET title=? WHERE id=?", ("Photo of notes" if images else text[:60], cid))
     _store(db, cid, "user", text)
     viewing = None
+    if conv["project_id"]:
+        project_id = conv["project_id"]
     if isinstance(project_id, int) and not isinstance(project_id, bool):
         row = db.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
         viewing = row["name"] if row else None
@@ -645,6 +688,7 @@ def resolve_proposal(db, proposal_id, confirm):
         if row["kind"] == "project":
             p = service.create_project(db, payload, "chat")
             service._import_stage_details(db, p, payload.get("step_details") or [])
+            db.execute("UPDATE conversations SET project_id=? WHERE id=? AND project_id IS NULL", (p["id"], row["conversation_id"]))
             db.commit()
             result = {"project_id": p["id"], "name": p["name"]}
         elif row["kind"] == "update":
