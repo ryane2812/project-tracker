@@ -468,11 +468,20 @@ def _split_thinking(msg):
     return content.strip(), thinking
 
 
-def _ollama(settings, messages):
+def _viewing_note(name):
+    if not name:
+        return ""
+    return (
+        f'\n- The owner has the project "{name}" open on screen right now. "This project", "it" and "go deeper" mean that project: '
+        "use it for tools unless they name another, and help them think through its steps, tasks and notes in detail."
+    )
+
+
+def _ollama(settings, messages, viewing=None):
     url = settings["ollama_url"].rstrip("/") + "/api/chat"
     body = {
         "model": settings["ollama_model"],
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())}] + messages,
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat()) + _viewing_note(viewing)}] + messages,
         "tools": TOOLS,
         "stream": False,
         "think": settings.get("ollama_think", "true") != "false",
@@ -563,7 +572,7 @@ def _transcribe(settings, images):
     return text
 
 
-def send_message(db, cid, text, images=None):
+def send_message(db, cid, text, images=None, project_id=None):
     images = _clean_images(images)
     text = service._text(text, "message", 4000, required=not images).strip()
     conv = db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()
@@ -577,8 +586,12 @@ def send_message(db, cid, text, images=None):
     if conv["title"] == "New chat":
         db.execute("UPDATE conversations SET title=? WHERE id=?", ("Photo of notes" if images else text[:60], cid))
     _store(db, cid, "user", text)
+    viewing = None
+    if isinstance(project_id, int) and not isinstance(project_id, bool):
+        row = db.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
+        viewing = row["name"] if row else None
     for _ in range(MAX_ROUNDS):
-        msg = _ollama(settings, _history(db, cid))
+        msg = _ollama(settings, _history(db, cid), viewing)
         calls = msg.get("tool_calls") or []
         content, thinking = _split_thinking(msg)
         _store(db, cid, "assistant", content, calls, thinking=thinking)

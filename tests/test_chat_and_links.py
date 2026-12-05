@@ -312,3 +312,23 @@ def test_thinking_can_be_turned_off_in_settings(ui, monkeypatch):
     seen = script_ollama(monkeypatch, [say("ok")])
     talk(ui, cid, "hi")
     assert seen[0]["think"] is False
+
+
+def test_open_project_is_known_to_the_chat(ui, monkeypatch):
+    p = make(ui, "Oven range")
+    cid = new_conv(ui)
+    seen = script_ollama(monkeypatch, [say("ok"), say("ok")])
+    ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"text": "go deeper", "project_id": p["id"]})
+    assert 'project "Oven range" open on screen' in seen[0]["messages"][0]["content"]
+    ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"text": "hi"})
+    assert "open on screen" not in seen[1]["messages"][0]["content"]
+
+
+def test_confirmed_proposal_reports_the_project_id_for_opening(ui, monkeypatch):
+    cid = new_conv(ui)
+    script_ollama(monkeypatch, [call("propose_project", name="Shed", stages=["A", "B"]), say("ok")])
+    prop = talk(ui, cid, "new shed").get_json()["proposals"][0]
+    out = ui.open_ui("POST", f"/chat/proposals/{prop['id']}/confirm").get_json()
+    assert out["result"]["project_id"]
+    conv = ui.open_ui("GET", f"/chat/conversations/{cid}").get_json()
+    assert conv["proposals"][0]["result"]["project_id"] == out["result"]["project_id"]

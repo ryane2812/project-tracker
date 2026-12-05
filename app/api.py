@@ -227,7 +227,7 @@ def make_blueprint(name, source, is_api):
     def message(cid):
         try:
             data = _body()
-            return jsonify(chat.send_message(db(), cid, data.get("text"), data.get("images")))
+            return jsonify(chat.send_message(db(), cid, data.get("text"), data.get("images"), data.get("project_id")))
         except chat.ChatError as exc:
             return jsonify(error="chat_unavailable", message=exc.message, conversation=chat.get_conversation(db(), cid)), 502
 

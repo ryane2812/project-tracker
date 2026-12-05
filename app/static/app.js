@@ -564,7 +564,7 @@ function drawChat() {
   const msgs = h('div', { id: 'msgs' });
   if (c) {
     if (!c.messages.length && !c.proposals.length) msgs.append(h('p', { class: 'muted' },
-      'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.'));
+      (route().name === 'detail' ? 'This project is open, so you can say things like "help me break step 2 into tasks" or "what am I missing?". ' : '') + 'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.'));
     c.messages.forEach((m) => {
       if (m.thinking) msgs.append(h('details', { class: 'think', open: true }, h('summary', {}, '💭 Thinking'), h('div', {}, m.thinking)));
       if ((m.text || '').trim()) msgs.append(h('div', { class: 'msg ' + m.role }, m.text));
@@ -612,16 +612,25 @@ function proposalCard(p) {
   } else {
     body = [h('h3', {}, 'Proposed order'), h('div', { class: 'small' }, pl.names.join(' → '))];
   }
+  const pid = p.result && p.result.project_id;
   return h('div', { class: 'prop' + (done ? ' done' : '') }, body,
-    done ? h('div', { class: 'small muted', style: 'margin-top:6px' }, p.status === 'confirmed' ? 'Confirmed and saved' : 'Dismissed')
-      : h('div', { class: 'row', style: 'margin-top:8px' },
-        h('button', { class: 'btn sm primary', onclick: () => resolve(p, 'confirm') }, 'Confirm'),
-        h('button', { class: 'btn sm', onclick: () => resolve(p, 'dismiss') }, 'Dismiss')));
+    done ? h('div', { class: 'row', style: 'margin-top:6px' },
+        h('span', { class: 'small muted' }, p.status === 'confirmed' ? 'Confirmed and saved' : 'Dismissed'),
+        pid ? h('a', { class: 'btn sm', href: '#/p/' + pid }, 'Open project →') : null)
+      : p.kind === 'reorder'
+        ? h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: 'btn sm primary', onclick: () => resolve(p, 'confirm') }, 'Confirm'),
+          h('button', { class: 'btn sm', onclick: () => resolve(p, 'dismiss') }, 'Dismiss'))
+        : h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: 'btn sm primary', onclick: () => resolve(p, 'confirm', true) }, p.kind === 'project' ? 'Create and open' : 'Add and open'),
+          h('button', { class: 'btn sm', onclick: () => resolve(p, 'confirm') }, p.kind === 'project' ? 'Just create' : 'Just add'),
+          h('button', { class: 'btn sm', onclick: () => resolve(p, 'dismiss') }, 'Dismiss')));
 }
-async function resolve(p, action) {
+async function resolve(p, action, open) {
   try {
-    await api('POST', `/chat/proposals/${p.id}/${action}`);
+    const r = await api('POST', `/chat/proposals/${p.id}/${action}`);
     await openConv(state.conv.id);
+    if (open && r.result && r.result.project_id) { location.hash = '#/p/' + r.result.project_id; toast('Saved. Ask me anything about it.'); return; }
     if (route().name === 'list') showList();
     toast(action === 'confirm' ? 'Saved' : 'Dismissed');
   } catch (e) { fail(e); }
@@ -648,7 +657,7 @@ async function send() {
     const images = [];
     for (const f of photos) images.push(await toJpeg(f));
     state.photos = [];
-    state.conv = await api('POST', `/chat/conversations/${state.conv.id}/messages`, images.length ? { text, images } : { text });
+    state.conv = await api('POST', `/chat/conversations/${state.conv.id}/messages`, { text, ...(images.length ? { images } : {}), ...(route().name === 'detail' ? { project_id: Number(route().id) } : {}) });
   } catch (e) {
     if (e.data && e.data.conversation) state.conv = e.data.conversation;
     state.conv.messages.push({ role: 'action', text: e.message });
