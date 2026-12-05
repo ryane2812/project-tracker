@@ -10,7 +10,7 @@ import hmac
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import chat, links, service
+from . import stt, chat, links, service
 from .db import get_db
 from .linkwarden import LinkwardenError
 
@@ -210,6 +210,13 @@ def make_blueprint(name, source, is_api):
         if not isinstance(data, (dict, list)):
             raise service.Invalid("The file is not valid JSON")
         return jsonify(service.import_projects(db(), data, overwrite=request.args.get('overwrite') in ('1', 'true', 'yes')))
+
+    @bp.post("/stt")
+    def speech_to_text():
+        try:
+            return jsonify(text=stt.transcribe(db(), request.get_data(), request.content_type))
+        except stt.SttError as exc:
+            return jsonify(error="stt_unavailable", message=exc.message), 502
 
     @bp.get("/chat/conversations")
     def conversations():

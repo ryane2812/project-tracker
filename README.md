@@ -63,3 +63,15 @@ python -m pytest
 - It uses Flask (the spec allows Flask or FastAPI). The OpenAPI document is a hand-written summary.
 - Chat replies arrive when the model finishes (they are not streamed word by word yet).
 - The Linkwarden calls follow its public API documentation and have only been tested against a mock. Check them against your Linkwarden version (list collections/tags/links, create link, snapshot) before relying on them.
+
+
+## Mic button (local speech-to-text)
+
+The chat's mic button records your voice in the browser and the app sends it to a local Whisper server, so nothing goes to Google or any cloud.
+
+1. Add `speech/compose.yaml` as a new Dockge stack (it runs Speaches, an OpenAI-compatible Whisper server). Create the data folder first: `mkdir -p /mnt/user/appdata/speaches && chown -R 1000:1000 /mnt/user/appdata/speaches`.
+2. Speaches does not download models by itself. Install one once: `curl -X POST http://SERVER-IP:8000/v1/models/Systran/faster-whisper-small`.
+3. In this app's Settings, set **Speech-to-text server** to `http://SERVER-IP:8000` and keep the model name above.
+4. Browsers only allow the microphone on a secure page. Open the app over https (for example `tailscale serve --bg 6680` on the server, then use the `https://...ts.net` address) or the mic button will say so.
+
+For a Home Assistant voice assistant later, add the Wyoming containers (`rhasspy/wyoming-whisper` on port 10300, `rhasspy/wyoming-piper` on 10200 and `rhasspy/wyoming-openwakeword` on 10400); Home Assistant talks to those, while this app and Open WebUI use Speaches.

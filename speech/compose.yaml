@@ -1,0 +1,14 @@
+# Local speech-to-text (and text-to-speech) for your apps. Add this as its own stack in Dockge.
+# It speaks the OpenAI audio API, so Project Tracker, Open WebUI and others can all use it.
+# CPU image; if you move it to a machine with an NVIDIA GPU, use the ":latest-cuda" tag and add GPU access.
+services:
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    container_name: speaches
+    restart: unless-stopped
+    ports:
+      - "${SPEACHES_PORT:-8000}:8000"
+    environment:
+      WHISPER__MODEL: Systran/faster-whisper-small
+    volumes:
+      - /mnt/user/appdata/speaches:/home/ubuntu/.cache/huggingface/hub

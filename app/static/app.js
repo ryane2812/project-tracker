@@ -495,6 +495,8 @@ async function showSettings() {
   const url = h('input', { type: 'text', id: 's-ollama', value: s.ollama_url });
   const model = h('input', { type: 'text', id: 's-model', value: s.ollama_model });
   const think = h('input', { type: 'checkbox', id: 's-think', checked: s.ollama_think !== 'false' ? true : null });
+  const sttUrl = h('input', { type: 'text', id: 's-stt', value: s.stt_url || '', placeholder: 'http://192.168.1.x:8000' });
+  const sttModel = h('input', { type: 'text', id: 's-sttm', value: s.stt_model || '' });
   const vision = h('input', { type: 'text', id: 's-vision', value: s.ollama_vision_model || '', placeholder: 'Leave empty to use the model above' });
   const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
   const tokenLine = (label, set, envName) => h('p', {}, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
@@ -503,10 +505,12 @@ async function showSettings() {
     h('label', { for: 's-ollama' }, 'Ollama URL'), url,
     h('label', { for: 's-model' }, 'Ollama model (must support tool calling)'), model,
     h('div', { class: 'row', style: 'margin-top:10px' }, think, h('label', { for: 's-think', style: 'margin:0;font-weight:400' }, 'Show the model\'s thinking in the chat (slower on small models; turn off for faster replies)')),
+    h('label', { for: 's-stt' }, 'Speech-to-text server (local Whisper, OpenAI-compatible; powers the mic button)'), sttUrl,
+    h('label', { for: 's-sttm' }, 'Speech-to-text model'), sttModel,
     h('label', { for: 's-vision' }, 'Vision model (reads photos of notes; must be able to see images)'), vision,
     h('label', { for: 's-lw' }, 'Linkwarden URL'), lw,
     h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: async () => {
-      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, stt_url: sttUrl.value, stt_model: sttModel.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
     } }, 'Save'))),
     h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Tokens'),
       tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
@@ -649,36 +653,50 @@ async function resolve(p, action, open) {
   } catch (e) { fail(e); }
 }
 
-/* Speech to text: the browser's built-in recognition (needs a secure page: https or localhost). */
-const voice = { on: false, rec: null, base: '' };
-function toggleMic() {
+/* Speech to text: record from the mic, send to the app, which asks your local Whisper server (nothing goes to Google). */
+const voice = { on: false, rec: null, stream: null, timer: null };
+function micUi(on) {
+  const b = $('#cmic');
+  if (b) { b.classList.toggle('listening', on); b.setAttribute('aria-pressed', String(on)); }
+}
+async function toggleMic() {
   if (voice.on) { voice.rec && voice.rec.stop(); return; }
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!window.isSecureContext || !SR) {
-    toast(!window.isSecureContext
-      ? 'The mic only works on a secure (https) page. Open the app through https, for example with Tailscale Serve, or use your keyboard\'s mic button.'
-      : 'This browser has no speech recognition. Try Chrome, Edge or Safari, or your keyboard\'s mic button.');
+  if (!window.isSecureContext || !navigator.mediaDevices || !window.MediaRecorder) {
+    toast('The browser only allows the mic on a secure (https) page. Open the app through https, for example with Tailscale Serve.');
     return;
   }
-  const rec = new SR();
-  rec.lang = navigator.language || 'en-US';
-  rec.continuous = true;
-  rec.interimResults = true;
-  voice.base = $('#cin').value ? $('#cin').value.replace(/\s*$/, ' ') : '';
-  rec.onresult = (e) => {
-    let text = '';
-    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+  try {
+    const s = await api('GET', '/settings');
+    if (!s.stt_url) { toast('Set the speech-to-text address in Settings first.'); return; }
+  } catch (e) { fail(e); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (_) { toast('The browser blocked the microphone. Allow it for this site.'); return; }
+  const chunks = [];
+  const rec = new MediaRecorder(stream);
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    clearTimeout(voice.timer);
+    stream.getTracks().forEach((t) => t.stop());
+    voice.on = false; voice.rec = null; micUi(false);
+    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    if (blob.size < 1500) return;
     const box = $('#cin');
-    if (box) { box.value = voice.base + text; box.scrollTop = box.scrollHeight; }
+    const note = h('div', { class: 'msg action' }, 'Transcribing…');
+    const msgs = $('#msgs'); if (msgs) { msgs.append(note); msgs.scrollTop = msgs.scrollHeight; }
+    try {
+      const res = await fetch('/ui/stt', { method: 'POST', headers: { 'Content-Type': blob.type, 'X-Requested-With': 'tracker' }, body: blob });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || `Speech-to-text failed (${res.status})`);
+      const input = $('#cin') || box;
+      if (input && data.text) { input.value = (input.value ? input.value.replace(/\s*$/, ' ') : '') + data.text; input.focus(); }
+      else if (!data.text) toast('I did not catch anything. Try again a bit closer to the mic.');
+    } catch (e) { fail(e); }
+    note.remove();
   };
-  rec.onerror = (e) => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The browser blocked the microphone. Allow it for this site.');
-    else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Speech recognition stopped: ' + e.error);
-  };
-  rec.onend = () => { voice.on = false; voice.rec = null; const b = $('#cmic'); if (b) { b.classList.remove('listening'); b.setAttribute('aria-pressed', 'false'); } };
-  try { rec.start(); } catch (_) { return; }
-  voice.rec = rec; voice.on = true;
-  const b = $('#cmic'); if (b) { b.classList.add('listening'); b.setAttribute('aria-pressed', 'true'); }
+  rec.start();
+  voice.rec = rec; voice.on = true; voice.stream = stream; micUi(true);
+  voice.timer = setTimeout(() => { if (voice.rec) voice.rec.stop(); }, 120000);
 }
 
 async function toJpeg(file) {
@@ -696,7 +714,7 @@ async function send() {
   const text = input.value.trim();
   const photos = state.photos || [];
   if ((!text && !photos.length) || state.chatBusy) return;
-  if (voice.rec) voice.rec.stop();
+  if (voice.rec) { toast('Finish the recording first (tap the mic again).'); return; }
   state.conv.messages.push({ role: 'user', text: (photos.length ? `📷 ${photos.length} photo${photos.length > 1 ? 's' : ''} of notes\n` : '') + text });
   state.chatBusy = true; drawChat();
   try {
