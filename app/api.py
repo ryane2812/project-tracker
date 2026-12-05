@@ -226,7 +226,8 @@ def make_blueprint(name, source, is_api):
     @bp.post("/chat/conversations/<int:cid>/messages")
     def message(cid):
         try:
-            return jsonify(chat.send_message(db(), cid, _body().get("text")))
+            data = _body()
+            return jsonify(chat.send_message(db(), cid, data.get("text"), data.get("images")))
         except chat.ChatError as exc:
             return jsonify(error="chat_unavailable", message=exc.message, conversation=chat.get_conversation(db(), cid)), 502
 

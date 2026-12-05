@@ -94,6 +94,8 @@ Per-step details (added after v1 feedback): every stage ("step") has its own not
 - **Notes:** one editable free-text box.
 - API and chat clients must only **append** to the log, so an agent cannot overwrite the owner's history. Changing the notes box or next step is allowed.
 
+Photo of notes (added after v1 feedback): the chat accepts up to 3 pictures (JPEG, PNG or WebP, shrunk in the browser). A vision model configured in Settings transcribes them in a separate call; the chat model then works from the transcription text and may only propose (propose_project with per-step notes and tasks, or propose_project_update with additions only). Proposals need Confirm. Pictures are not stored. A model that cannot read images produces a clear error naming the Settings field.
+
 ### 4.4 Ordering and priority
 
 - No separate high/medium/low field. Priority is the owner's manual order.

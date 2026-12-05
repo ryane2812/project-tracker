@@ -16,7 +16,7 @@ def create_app(config=None):
         DB_PATH=os.path.join(data_dir, "tracker.db"),
         API_TOKEN=os.environ.get("API_TOKEN", ""),
         LINKWARDEN_TOKEN=os.environ.get("LINKWARDEN_TOKEN", ""),
-        MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=12 * 1024 * 1024,
     )
     if config:
         app.config.update(config)

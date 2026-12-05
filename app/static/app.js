@@ -492,15 +492,17 @@ async function showSettings() {
   try { s = await api('GET', '/settings'); } catch (e) { fail(e); return; }
   const url = h('input', { type: 'text', id: 's-ollama', value: s.ollama_url });
   const model = h('input', { type: 'text', id: 's-model', value: s.ollama_model });
+  const vision = h('input', { type: 'text', id: 's-vision', value: s.ollama_vision_model || '', placeholder: 'Leave empty to use the model above' });
   const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
   const tokenLine = (label, set, envName) => h('p', {}, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
     h('span', { class: 'small muted' }, ` (set ${envName} in the Dockge stack)`));
   main.replaceChildren(h('h2', {}, 'Settings'), h('div', { class: 'panel pad', style: 'max-width:560px' },
     h('label', { for: 's-ollama' }, 'Ollama URL'), url,
     h('label', { for: 's-model' }, 'Ollama model (must support tool calling)'), model,
+    h('label', { for: 's-vision' }, 'Vision model (reads photos of notes; must be able to see images)'), vision,
     h('label', { for: 's-lw' }, 'Linkwarden URL'), lw,
     h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: async () => {
-      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
     } }, 'Save'))),
     h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Tokens'),
       tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
@@ -560,34 +562,51 @@ function drawChat() {
   const msgs = h('div', { id: 'msgs' });
   if (c) {
     if (!c.messages.length && !c.proposals.length) msgs.append(h('p', { class: 'muted' },
-      'Try: "I got the jig table done on the garage project", "add a new project", or "what should I work on?"'));
+      'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.'));
     c.messages.forEach((m) => msgs.append(h('div', { class: 'msg ' + m.role }, m.text)));
     c.proposals.forEach((p) => msgs.append(proposalCard(p)));
     if (state.chatBusy) msgs.append(h('div', { class: 'msg action' }, 'Thinking…'));
   }
   const input = h('textarea', { id: 'cin', placeholder: 'Message', 'aria-label': 'Message', rows: '1',
     onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } });
-  el.replaceChildren(
+  el.replaceChildren(...[
     h('div', { class: 'chead' },
       h('select', { 'aria-label': 'Conversation', onchange: (e) => openConv(Number(e.target.value)) }, opts),
       h('button', { class: 'btn sm', onclick: newConv }, 'New'),
       h('button', { class: 'btn sm', 'aria-label': 'Close chat', onclick: () => toggleChat(false) }, '✕')),
     msgs,
-    h('form', { class: 'cform', onsubmit: (e) => { e.preventDefault(); send(); } }, input,
-      h('button', { class: 'btn primary', disabled: state.chatBusy ? true : null }, 'Send')));
+    h('form', { class: 'cform', onsubmit: (e) => { e.preventDefault(); send(); } },
+      h('input', { type: 'file', id: 'cfile', accept: 'image/*', multiple: true, hidden: true,
+        onchange: (e) => { state.photos = [...(state.photos || []), ...e.target.files].slice(0, 3); e.target.value = ''; drawChat(); $('#cin').focus(); } }),
+      h('button', { type: 'button', class: 'btn', 'aria-label': 'Attach a photo of notes', title: 'Attach a photo of notes', onclick: () => $('#cfile').click() }, '📷'),
+      input,
+      h('button', { class: 'btn primary', disabled: state.chatBusy ? true : null }, 'Send')),
+    (state.photos || []).length ? h('div', { class: 'photos' }, state.photos.map((f, i) => h('span', { class: 'tag' }, '📷 ' + f.name + ' ',
+      h('button', { type: 'button', class: 'mini plain', 'aria-label': 'Remove photo ' + f.name, onclick: () => { state.photos.splice(i, 1); drawChat(); } }, '✕')))) : null].filter(Boolean));
   msgs.scrollTop = msgs.scrollHeight;
 }
 
 function proposalCard(p) {
   const done = p.status !== 'pending';
   const pl = p.payload;
-  const body = p.kind === 'project'
-    ? [h('h3', {}, 'Proposed project: ' + pl.name),
-      h('div', { class: 'small' }, 'Stages: ' + pl.stages.join(' → ')),
+  let body;
+  if (p.kind === 'project') {
+    body = [h('h3', {}, 'Proposed project: ' + pl.name),
+      h('div', { class: 'small' }, 'Steps: ' + pl.stages.join(' → ')),
       pl.current_stage ? h('div', { class: 'small' }, 'Starts at: ' + pl.current_stage) : null,
       pl.tags.length ? h('div', { class: 'small' }, 'Tags: ' + pl.tags.join(', ')) : null,
-      pl.next_step ? h('div', { class: 'small' }, 'Next step: ' + pl.next_step) : null]
-    : [h('h3', {}, 'Proposed order'), h('div', { class: 'small' }, pl.names.join(' → '))];
+      pl.next_step ? h('div', { class: 'small' }, 'Next step: ' + pl.next_step) : null,
+      ...(pl.step_details || []).map((d) => h('div', { class: 'small' }, `${d.name}: ` + [d.notes, ...(d.tasks || []).map((t) => '☐ ' + t)].filter(Boolean).join(' · ')))];
+  } else if (p.kind === 'update') {
+    body = [h('h3', {}, 'Add to: ' + pl.project),
+      pl.next_step ? h('div', { class: 'small' }, 'Next step: ' + pl.next_step) : null,
+      pl.add_to_notes ? h('div', { class: 'small' }, 'Project notes: ' + pl.add_to_notes) : null,
+      ...(pl.step_notes || []).map((n) => h('div', { class: 'small' }, `Note on ${n.stage}: ${n.note}`)),
+      ...(pl.tasks || []).map((t) => h('div', { class: 'small' }, `☐ ${t.stage}: ${t.task}`)),
+      pl.log_entry ? h('div', { class: 'small' }, 'Log: ' + pl.log_entry) : null];
+  } else {
+    body = [h('h3', {}, 'Proposed order'), h('div', { class: 'small' }, pl.names.join(' → '))];
+  }
   return h('div', { class: 'prop' + (done ? ' done' : '') }, body,
     done ? h('div', { class: 'small muted', style: 'margin-top:6px' }, p.status === 'confirmed' ? 'Confirmed and saved' : 'Dismissed')
       : h('div', { class: 'row', style: 'margin-top:8px' },
@@ -603,14 +622,28 @@ async function resolve(p, action) {
   } catch (e) { fail(e); }
 }
 
+async function toJpeg(file) {
+  // Shrink phone photos so the upload stays small and the model reads them quicker.
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.88);
+}
+
 async function send() {
   const input = $('#cin');
   const text = input.value.trim();
-  if (!text || state.chatBusy) return;
-  state.conv.messages.push({ role: 'user', text });
+  const photos = state.photos || [];
+  if ((!text && !photos.length) || state.chatBusy) return;
+  state.conv.messages.push({ role: 'user', text: (photos.length ? `📷 ${photos.length} photo${photos.length > 1 ? 's' : ''} of notes\n` : '') + text });
   state.chatBusy = true; drawChat();
   try {
-    state.conv = await api('POST', `/chat/conversations/${state.conv.id}/messages`, { text });
+    const images = [];
+    for (const f of photos) images.push(await toJpeg(f));
+    state.photos = [];
+    state.conv = await api('POST', `/chat/conversations/${state.conv.id}/messages`, images.length ? { text, images } : { text });
   } catch (e) {
     if (e.data && e.data.conversation) state.conv = e.data.conversation;
     state.conv.messages.push({ role: 'action', text: e.message });

@@ -205,3 +205,69 @@ def test_bad_linkwarden_token_is_explained(ui, monkeypatch):
 def test_links_need_a_linked_collection(ui):
     p = make(ui)
     assert ui.open_ui("GET", f"/projects/{p['id']}/links").status_code == 422
+
+
+# ------------------------------------------------------------ photo of notes
+
+import base64
+
+JPEG = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 50).decode()
+
+
+def test_photo_is_read_then_proposed_and_nothing_saved_until_confirmed(ui, monkeypatch):
+    make(ui, "Kitchen remodel", stages=["Demo", "Electrical", "Drywall"])
+    cid = new_conv(ui)
+    seen = script_ollama(monkeypatch, [
+        say("Oven/Range\nRip out wall and hvac exhaust\n40 amp breaker -> 8 wire -> outlet"),
+        call("propose_project_update", project="kitchen", tasks=[{"stage": "Electrical", "task": "Run 8 wire from the 40 amp breaker"}],
+             step_notes=[{"stage": "Electrical", "note": "Box 5 in up from the exhaust, as middle as possible"}], next_step="Run the oven wire"),
+        say("This looks like the oven wiring for the kitchen."),
+    ])
+    r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG]})
+    assert r.status_code == 200, r.get_json()
+    # first call is the vision read, with the image and no tools
+    assert seen[0]["messages"][0]["images"] and "tools" not in seen[0]
+    # later calls carry the transcription as text and never the image
+    assert "40 amp breaker" in seen[1]["messages"][-1]["content"]
+    assert not any("images" in m for m in seen[1]["messages"])
+    conv = r.get_json()
+    prop = conv["proposals"][0]
+    assert prop["kind"] == "update" and prop["status"] == "pending"
+    p = ui.open_ui("GET", "/projects").get_json()["projects"][0]
+    assert p["next_step"] == "" or p["next_step"] != "Run the oven wire"
+    assert ui.open_ui("POST", f"/chat/proposals/{prop['id']}/confirm").status_code == 200
+    full = ui.open_ui("GET", f"/projects/{p['id']}").get_json()
+    elec = next(s for s in full["stages"] if s["name"] == "Electrical")
+    assert [t["text"] for t in elec["tasks"]] == ["Run 8 wire from the 40 amp breaker"]
+    assert "5 in up" in elec["notes"] and full["next_step"] == "Run the oven wire"
+
+
+def test_photo_can_become_a_new_project_with_step_details(ui, monkeypatch):
+    cid = new_conv(ui)
+    script_ollama(monkeypatch, [
+        say("Oven/Range ..."),
+        call("propose_project", name="Oven/Range", stages=["Demo", "Wire", "Drywall"],
+             step_details=[{"stage": "Wire", "notes": "50 amp receptacle, as middle as possible", "tasks": ["40 amp breaker", "8 wire to the outlet"]}]),
+        say("New project."),
+    ])
+    conv = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG], "text": "new project"}).get_json()
+    prop = conv["proposals"][0]
+    ui.open_ui("POST", f"/chat/proposals/{prop['id']}/confirm")
+    pid = ui.open_ui("GET", "/projects").get_json()["projects"][0]["id"]
+    wire = next(s for s in ui.open_ui("GET", f"/projects/{pid}").get_json()["stages"] if s["name"] == "Wire")
+    assert [t["text"] for t in wire["tasks"]] == ["40 amp breaker", "8 wire to the outlet"] and "50 amp" in wire["notes"]
+
+
+def test_bad_pictures_are_rejected(ui, monkeypatch):
+    cid = new_conv(ui)
+    script_ollama(monkeypatch, [])
+    for images in (["not base64 !!"], [base64.b64encode(b"GIF89a....").decode()], [JPEG] * 4):
+        r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": images})
+        assert r.status_code == 422
+
+
+def test_model_without_vision_gets_a_clear_message(ui, monkeypatch):
+    cid = new_conv(ui)
+    monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": "this model does not support images"}, 400))
+    r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG]})
+    assert r.status_code == 502 and "vision model" in r.get_json()["message"]

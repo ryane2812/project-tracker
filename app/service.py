@@ -778,7 +778,7 @@ def find_project(db, ref, include_archived=False):
 
 # ------------------------------------------------------------- settings/export
 
-SETTING_KEYS = ("ollama_url", "ollama_model", "linkwarden_url")
+SETTING_KEYS = ("ollama_url", "ollama_model", "ollama_vision_model", "linkwarden_url")
 
 
 def get_settings(db):
@@ -786,6 +786,7 @@ def get_settings(db):
     defaults = {
         "ollama_url": os.environ.get("OLLAMA_URL", "http://localhost:11434"),
         "ollama_model": os.environ.get("OLLAMA_MODEL", "llama3.1"),
+        "ollama_vision_model": os.environ.get("OLLAMA_VISION_MODEL", ""),
         "linkwarden_url": os.environ.get("LINKWARDEN_URL", ""),
     }
     return {k: stored.get(k, defaults[k]) for k in SETTING_KEYS}

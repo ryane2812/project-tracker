@@ -4,6 +4,7 @@ The model can only call the tools listed in TOOLS. There is deliberately no
 tool that deletes anything, and `execute_tool` refuses any other name, so the
 server (not just the model) enforces that.
 """
+import base64
 import json
 import logging
 from datetime import date
@@ -32,6 +33,7 @@ Use the tools to read or change tracker data. Never invent projects, stages, not
 - You cannot delete projects, log entries, notes or links. If asked, say that deleting is done in the web app (you can archive projects).
 - For "what should I work on?" questions, use list_projects (for example sort by last_activity) and use only what the tracker contains: stage, next step, notes, recent activity, the ongoing flag, hoped-for dates and tags. Give a short ranked list with a one-line reason each, say when information is missing, and respect limits the owner states (a tag, time available). Only change the order through propose_reorder, which the owner must confirm.
 - Each step (stage) of a project can hold notes and a checklist of tasks. When the owner plans how to do a step, use add_step_task and add_step_note. When they say a task is finished, use complete_step_task.
+- A message that starts with "[Photo of notes" holds the owner's handwritten or printed notes, read from a picture by a vision model, so words may be misread (look for [?] marks and odd words). Work out what the notes are about with list_projects. If they belong to an existing project, call propose_project_update (new tasks, step notes, a next step, extra project notes). If they describe something new, call propose_project, putting any sub-steps and details in step_details. Nothing is saved until the owner confirms. Briefly say what you understood and name any words you were unsure of. If it is unclear which project they mean, ask.
 - Keep replies short and plain."""
 
 _PROJECT = {"type": "string", "description": "Project name (or id)"}
@@ -67,6 +69,14 @@ TOOLS = [
         {
             "name": {"type": "string"},
             "stages": {"type": "array", "items": {"type": "string"}, "description": "Ordered stage names"},
+            "step_details": {
+                "type": "array",
+                "description": "Optional notes and checklist tasks for some of the stages",
+                "items": {
+                    "type": "object",
+                    "properties": {"stage": {"type": "string"}, "notes": {"type": "string"}, "tasks": {"type": "array", "items": {"type": "string"}}},
+                },
+            },
             "current_stage": {"type": "string", "description": "Name of the stage it is at now (default: first)"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "next_step": {"type": "string"},
@@ -75,6 +85,27 @@ TOOLS = [
             "hoped_for_date": {"type": "string", "description": "YYYY-MM-DD, optional"},
         },
         ["name", "stages"],
+    ),
+    _tool(
+        "propose_project_update",
+        "Propose additions to an existing project (for example from a photo of notes), for the owner to confirm. Nothing is saved until they confirm. Only adds; never removes or replaces.",
+        {
+            "project": _PROJECT,
+            "next_step": {"type": "string", "description": "New next step, if the notes change it"},
+            "add_to_notes": {"type": "string", "description": "Text to append to the project notes"},
+            "step_notes": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"stage": {"type": "string"}, "note": {"type": "string"}}},
+                "description": "Text to append to the notes of a stage",
+            },
+            "tasks": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"stage": {"type": "string"}, "task": {"type": "string"}}},
+                "description": "Checklist tasks to add to a stage",
+            },
+            "log_entry": {"type": "string", "description": "Optional line for the activity log"},
+        },
+        ["project"],
     ),
     _tool(
         "update_project",
@@ -161,6 +192,19 @@ def _full(p):
     return out
 
 
+def _clean_step_details(raw, stage_names):
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        stage = service.resolve_stage([{"name": n} for n in stage_names], item.get("stage"))["name"]
+        notes = service._text(item.get("notes"), "notes")
+        tasks = [service._text(t, "task", 500).strip() for t in (item.get("tasks") or []) if isinstance(t, str) and t.strip()]
+        if notes.strip() or tasks:
+            out.append({"name": stage, "notes": notes, "tasks": tasks})
+    return out
+
+
 def _pid(db, ref, include_archived=False):
     return service.find_project(db, ref, include_archived)["id"]
 
@@ -234,10 +278,37 @@ def _run(db, cid, name, a):
         if db.execute("SELECT 1 FROM projects WHERE archived=0 AND lower(name)=lower(?)", (payload["name"].strip(),)).fetchone():
             raise S.Conflict(f'A project named "{payload["name"]}" already exists')
         payload["stages"] = stage_names
+        payload["step_details"] = _clean_step_details(a.get("step_details"), stage_names)
         pid = _proposal(db, cid, "project", payload)
         return (
             {"status": "proposed", "proposal_id": pid, "note": "Shown to the owner for confirmation. Not saved yet."},
             f'Proposed new project "{payload["name"].strip()}" (waiting for your confirmation)',
+        )
+    if name == "propose_project_update":
+        pid = _pid(db, a.get("project"))
+        project = S.get_project(db, pid, log_limit=0)
+        stages = project["stages"]
+        payload = {"project_id": pid, "project": project["name"]}
+        if (a.get("next_step") or "").strip():
+            payload["next_step"] = S._text(a["next_step"], "next_step").strip()
+        if (a.get("add_to_notes") or "").strip():
+            payload["add_to_notes"] = S._text(a["add_to_notes"], "notes").strip()
+        if (a.get("log_entry") or "").strip():
+            payload["log_entry"] = S._text(a["log_entry"], "text").strip()
+        payload["step_notes"] = [
+            {"stage": S.resolve_stage(stages, i.get("stage"))["name"], "note": S._text(i.get("note"), "notes", required=True).strip()}
+            for i in (a.get("step_notes") or []) if isinstance(i, dict)
+        ]
+        payload["tasks"] = [
+            {"stage": S.resolve_stage(stages, i.get("stage"))["name"], "task": S._text(i.get("task"), "task", 500, required=True).strip()}
+            for i in (a.get("tasks") or []) if isinstance(i, dict)
+        ]
+        if not any(payload.get(k) for k in ("next_step", "add_to_notes", "log_entry", "step_notes", "tasks")):
+            raise S.Invalid("Nothing to add: give next_step, add_to_notes, step_notes, tasks or log_entry")
+        pr = _proposal(db, cid, "update", payload)
+        return (
+            {"status": "proposed", "proposal_id": pr, "note": "Shown to the owner for confirmation. Nothing is saved yet."},
+            f'Proposed additions to "{project["name"]}" (waiting for your confirmation)',
         )
     if name == "update_project":
         pid = _pid(db, a.get("project"))
@@ -401,15 +472,79 @@ def _ollama(settings, messages):
         raise ChatError("Ollama sent a reply the app could not read")
 
 
-def send_message(db, cid, text):
-    text = service._text(text, "message", 4000, required=True).strip()
+VISION_PROMPT = (
+    "Transcribe this photo of notes exactly as written, line by line, keeping the order and any arrows or "
+    "indentation as plain text. If a word is unclear, give your best guess followed by [?]. "
+    "Output only the transcription, nothing else."
+)
+MAX_IMAGES = 3
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _clean_images(raw):
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_IMAGES:
+        raise service.Invalid(f"Send at most {MAX_IMAGES} pictures")
+    out = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise service.Invalid("A picture must be base64 text")
+        b64 = item.split(",", 1)[1] if item.startswith("data:") else item
+        try:
+            data = base64.b64decode(b64, validate=True)
+        except ValueError:
+            raise service.Invalid("A picture could not be read")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise service.Invalid("A picture is too large (maximum 8 MB)")
+        if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG") or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+            raise service.Invalid("Only JPEG, PNG or WebP pictures are supported")
+        out.append(b64)
+    return out
+
+
+def _transcribe(settings, images):
+    model = settings.get("ollama_vision_model") or settings["ollama_model"]
+    url = settings["ollama_url"].rstrip("/") + "/api/chat"
+    body = {"model": model, "messages": [{"role": "user", "content": VISION_PROMPT, "images": images}], "stream": False}
+    try:
+        resp = requests.post(url, json=body, timeout=300)
+    except requests.RequestException as exc:
+        raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
+    if resp.status_code == 404:
+        raise ChatError(f'Ollama does not have the model "{model}". Set a vision model in Settings.')
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            detail = resp.json().get("error", "")
+        except ValueError:
+            pass
+        if "image" in detail.lower() or "vision" in detail.lower() or "multimodal" in detail.lower():
+            raise ChatError(f'The model "{model}" cannot read pictures. Set a vision model in Settings (one that can see images).')
+        raise ChatError(f"Ollama returned an error reading the picture (HTTP {resp.status_code}). {detail}".strip())
+    try:
+        text = (resp.json()["message"].get("content") or "").strip()
+    except (ValueError, KeyError):
+        raise ChatError("Ollama sent a reply the app could not read")
+    if not text:
+        raise ChatError("The model could not read any text in the picture. Try a clearer, closer photo.")
+    return text
+
+
+def send_message(db, cid, text, images=None):
+    images = _clean_images(images)
+    text = service._text(text, "message", 4000, required=not images).strip()
     conv = db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()
     if conv is None:
         raise service.NotFound("Conversation not found")
-    if conv["title"] == "New chat":
-        db.execute("UPDATE conversations SET title=? WHERE id=?", (text[:60], cid))
-    _store(db, cid, "user", text)
     settings = service.get_settings(db)
+    if images:
+        # Read the picture first. A failure leaves the conversation untouched.
+        transcript = _transcribe(settings, images)
+        text = "[Photo of notes, read by a vision model]\n" + transcript + (f"\n\nWhat I want: {text}" if text else "")
+    if conv["title"] == "New chat":
+        db.execute("UPDATE conversations SET title=? WHERE id=?", ("Photo of notes" if images else text[:60], cid))
+    _store(db, cid, "user", text)
     for _ in range(MAX_ROUNDS):
         msg = _ollama(settings, _history(db, cid))
         calls = msg.get("tool_calls") or []
@@ -431,6 +566,27 @@ def send_message(db, cid, text):
     return get_conversation(db, cid)
 
 
+def _apply_update(db, payload):
+    pid = payload["project_id"]
+    S = service
+    project = S.get_project(db, pid, log_limit=0)
+    fields = {}
+    if payload.get("next_step"):
+        fields["next_step"] = payload["next_step"]
+    if payload.get("add_to_notes"):
+        old = project["notes"].rstrip()
+        fields["notes"] = (old + "\n\n" + payload["add_to_notes"]) if old else payload["add_to_notes"]
+    if fields:
+        S.update_project(db, pid, fields, "chat")
+    for item in payload.get("step_notes") or []:
+        S.set_stage_notes(db, pid, item["stage"], item["note"], "chat", append=True)
+    for item in payload.get("tasks") or []:
+        S.add_task(db, pid, item["stage"], item["task"], "chat")
+    if payload.get("log_entry"):
+        S.add_log(db, pid, payload["log_entry"], "chat")
+    return {"project_id": pid, "name": project["name"]}
+
+
 def resolve_proposal(db, proposal_id, confirm):
     row = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
     if row is None:
@@ -442,7 +598,11 @@ def resolve_proposal(db, proposal_id, confirm):
     if confirm:
         if row["kind"] == "project":
             p = service.create_project(db, payload, "chat")
+            service._import_stage_details(db, p, payload.get("step_details") or [])
+            db.commit()
             result = {"project_id": p["id"], "name": p["name"]}
+        elif row["kind"] == "update":
+            result = _apply_update(db, payload)
         else:
             service.reorder(db, payload["ids"])
             result = {"ids": payload["ids"]}
