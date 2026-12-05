@@ -1,0 +1,699 @@
+"""The single set of actions used by the web UI, the REST API and the chat.
+
+Nothing in here deletes log entries, notes or Linkwarden content. Deleting a
+whole project (`delete_project`) exists only for the web UI.
+"""
+import json
+import os
+import re
+import sqlite3
+from datetime import date, datetime, timezone
+
+DEFAULT_STAGES = ["Idea", "Planning", "In Progress", "Blocked/Waiting", "Done"]
+MAX_TEXT = 20000
+MAX_NAME = 200
+MAX_STAGE_NAME = 100
+MAX_TAG = 50
+MAX_TAGS = 20
+SOURCES = ("web", "chat", "api")
+
+
+class ServiceError(Exception):
+    status = 400
+    code = "error"
+
+    def __init__(self, message, extra=None):
+        super().__init__(message)
+        self.message = message
+        self.extra = extra or {}
+
+
+class NotFound(ServiceError):
+    status = 404
+    code = "not_found"
+
+
+class Invalid(ServiceError):
+    status = 422
+    code = "invalid"
+
+
+class Conflict(ServiceError):
+    status = 409
+    code = "conflict"
+
+
+class Ambiguous(Conflict):
+    code = "ambiguous"
+
+
+def now():
+    d = datetime.now(timezone.utc)
+    return d.strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
+
+
+# ---------------------------------------------------------------- validation
+
+def _text(value, field, max_len=MAX_TEXT, required=False):
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise Invalid(f"{field} must be text")
+    value = value.strip() if field in ("name", "stage name", "tag") else value
+    if required and not value.strip():
+        raise Invalid(f"{field} is required")
+    if len(value) > max_len:
+        raise Invalid(f"{field} is too long (maximum {max_len} characters)")
+    return value
+
+
+def _date(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise Invalid("hoped_for_date must be a date like 2026-12-31")
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise Invalid("hoped_for_date must be a date like 2026-12-31")
+    return value
+
+
+def _bool(value, field):
+    if isinstance(value, bool):
+        return value
+    if value in (0, 1):
+        return bool(value)
+    raise Invalid(f"{field} must be true or false")
+
+
+def _tag_key(name):
+    return re.sub(r"\s+", " ", name.strip()).lower()
+
+
+def _clean_tags(tags):
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = [t for t in tags.split(",")]
+    if not isinstance(tags, list):
+        raise Invalid("tags must be a list of text")
+    out, seen = [], set()
+    for tag in tags:
+        tag = _text(tag, "tag", MAX_TAG)
+        tag = re.sub(r"\s+", " ", tag)
+        if not tag:
+            continue
+        key = _tag_key(tag)
+        if key not in seen:
+            seen.add(key)
+            out.append(tag)
+    if len(out) > MAX_TAGS:
+        raise Invalid(f"a project can have at most {MAX_TAGS} tags")
+    return out
+
+
+# ------------------------------------------------------------------ loading
+
+def _row(db, pid):
+    row = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+    if row is None:
+        raise NotFound(f"Project {pid} not found")
+    return row
+
+
+def _stages_for(db, ids):
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    out = {i: [] for i in ids}
+    for r in db.execute(
+        f"SELECT id, project_id, name, position FROM stages WHERE project_id IN ({marks}) "
+        "ORDER BY project_id, position",
+        ids,
+    ):
+        out[r["project_id"]].append({"id": r["id"], "name": r["name"], "position": r["position"]})
+    return out
+
+
+def _tags_for(db, ids):
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    out = {i: [] for i in ids}
+    for r in db.execute(
+        f"SELECT pt.project_id, t.name FROM project_tags pt JOIN tags t ON t.id=pt.tag_id "
+        f"WHERE pt.project_id IN ({marks}) ORDER BY lower(t.name)",
+        ids,
+    ):
+        out[r["project_id"]].append(r["name"])
+    return out
+
+
+def _status(ongoing, stages, current_id):
+    if ongoing:
+        return "Ongoing"
+    if len(stages) > 1 and stages[-1]["id"] == current_id:
+        return "Complete"
+    for s in stages:
+        if s["id"] == current_id and re.search(r"blocked|waiting", s["name"], re.I):
+            return "Waiting"
+    return "Active"
+
+
+def _serialize(row, stages, tags):
+    current = next((s for s in stages if s["id"] == row["current_stage_id"]), None)
+    index = stages.index(current) if current else 0
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "tags": tags,
+        "stages": stages,
+        "current_stage": current,
+        "stage_number": index + 1,
+        "stage_count": len(stages),
+        "next_step": row["next_step"],
+        "notes": row["notes"],
+        "ongoing": bool(row["ongoing"]),
+        "hoped_for_date": row["hoped_for_date"],
+        "sort_order": row["sort_order"],
+        "linkwarden_ref": (
+            {"type": row["linkwarden_type"], "id": row["linkwarden_id"], "name": row["linkwarden_name"]}
+            if row["linkwarden_type"]
+            else None
+        ),
+        "archived": bool(row["archived"]),
+        "status": _status(bool(row["ongoing"]), stages, row["current_stage_id"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "last_activity_at": row["last_activity_at"],
+    }
+
+
+def get_project(db, pid, log_limit=30):
+    row = _row(db, pid)
+    p = _serialize(row, _stages_for(db, [pid])[pid], _tags_for(db, [pid])[pid])
+    p["log"] = list_log(db, pid, limit=log_limit)
+    return p
+
+
+def list_projects(db, tag=None, archived=False, q=None, sort="order", limit=100, offset=0):
+    where, params = ["p.archived=?"], [1 if archived else 0]
+    if tag:
+        where.append(
+            "EXISTS (SELECT 1 FROM project_tags pt JOIN tags t ON t.id=pt.tag_id "
+            "WHERE pt.project_id=p.id AND t.key=?)"
+        )
+        params.append(_tag_key(tag))
+    if q:
+        like = "%" + q.lower().replace("%", r"\%").replace("_", r"\_") + "%"
+        where.append(
+            "(lower(p.name) LIKE ? ESCAPE '\\' OR lower(p.next_step) LIKE ? ESCAPE '\\' "
+            "OR lower(p.notes) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM project_tags pt "
+            "JOIN tags t ON t.id=pt.tag_id WHERE pt.project_id=p.id AND t.key LIKE ? ESCAPE '\\'))"
+        )
+        params += [like, like, like, like]
+    order = {
+        "order": "p.sort_order ASC, p.id ASC",
+        "last_activity": "p.last_activity_at DESC, p.id DESC",
+        "name": "lower(p.name) ASC",
+    }.get(sort)
+    if order is None:
+        raise Invalid("sort must be one of: order, last_activity, name")
+    try:
+        limit, offset = max(1, min(int(limit), 500)), max(0, int(offset))
+    except (TypeError, ValueError):
+        raise Invalid("limit and offset must be numbers")
+    clause = " AND ".join(where)
+    total = db.execute(f"SELECT COUNT(*) FROM projects p WHERE {clause}", params).fetchone()[0]
+    rows = db.execute(
+        f"SELECT p.* FROM projects p WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?",
+        params + [limit, offset],
+    ).fetchall()
+    ids = [r["id"] for r in rows]
+    stages, tags = _stages_for(db, ids), _tags_for(db, ids)
+    return {"projects": [_serialize(r, stages[r["id"]], tags[r["id"]]) for r in rows], "total": total}
+
+
+def list_tags(db):
+    rows = db.execute(
+        "SELECT t.name, COUNT(p.id) AS n FROM tags t "
+        "JOIN project_tags pt ON pt.tag_id=t.id JOIN projects p ON p.id=pt.project_id AND p.archived=0 "
+        "GROUP BY t.id ORDER BY lower(t.name)"
+    ).fetchall()
+    return [{"name": r["name"], "count": r["n"]} for r in rows]
+
+
+# ----------------------------------------------------------------- internals
+
+def _touch(db, pid, fields=False):
+    stamp = now()
+    if fields:
+        db.execute("UPDATE projects SET updated_at=?, last_activity_at=? WHERE id=?", (stamp, stamp, pid))
+    else:
+        db.execute("UPDATE projects SET last_activity_at=? WHERE id=?", (stamp, pid))
+
+
+def _check_source(source):
+    if source not in SOURCES:
+        raise Invalid("source must be one of: " + ", ".join(SOURCES))
+
+
+def _renumber(db, pid):
+    ids = [r[0] for r in db.execute("SELECT id FROM stages WHERE project_id=? ORDER BY position, id", (pid,))]
+    for i, sid in enumerate(ids):
+        db.execute("UPDATE stages SET position=? WHERE id=?", (i, sid))
+
+
+def _set_tags(db, pid, tags):
+    db.execute("DELETE FROM project_tags WHERE project_id=?", (pid,))
+    for name in tags:
+        key = _tag_key(name)
+        row = db.execute("SELECT id FROM tags WHERE key=?", (key,)).fetchone()
+        tid = row["id"] if row else db.execute("INSERT INTO tags(name, key) VALUES (?,?)", (name, key)).lastrowid
+        db.execute("INSERT OR IGNORE INTO project_tags(project_id, tag_id) VALUES (?,?)", (pid, tid))
+    db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM project_tags)")
+
+
+def _add_log(db, pid, text, source, auto):
+    db.execute(
+        "INSERT INTO log(project_id, ts, text, source, auto) VALUES (?,?,?,?,?)",
+        (pid, now(), text, source, 1 if auto else 0),
+    )
+
+
+def resolve_stage(stages, ref):
+    """A stage reference is a stage id (int), a 1-based position, or a name."""
+    if isinstance(ref, bool) or ref is None or ref == "":
+        raise Invalid("stage is required")
+    if isinstance(ref, int):
+        if 1 <= ref <= len(stages):
+            return stages[ref - 1]
+        raise NotFound(f"There is no stage number {ref}")
+    if isinstance(ref, str):
+        text = ref.strip()
+        for s in stages:
+            if s["name"].lower() == text.lower():
+                return s
+        if text.isdigit() and 1 <= int(text) <= len(stages):
+            return stages[int(text) - 1]
+        partial = [s for s in stages if text.lower() in s["name"].lower()]
+        if len(partial) == 1:
+            return partial[0]
+        if len(partial) > 1:
+            raise Ambiguous(f'"{ref}" matches more than one stage', {"candidates": [s["name"] for s in partial]})
+    raise NotFound(f'No stage named "{ref}"')
+
+
+def _clean_stage_names(names):
+    if names is None:
+        return list(DEFAULT_STAGES)
+    if not isinstance(names, list) or not names:
+        raise Invalid("stages must be a non-empty list of names")
+    out = [_text(n, "stage name", MAX_STAGE_NAME, required=True) for n in names]
+    if len(out) > 50:
+        raise Invalid("a project can have at most 50 stages")
+    return out
+
+
+# ------------------------------------------------------------------ projects
+
+def create_project(db, data, source="web"):
+    _check_source(source)
+    if not isinstance(data, dict):
+        raise Invalid("A JSON object is required")
+    name = _text(data.get("name"), "name", MAX_NAME, required=True)
+    tags = _clean_tags(data.get("tags"))
+    stage_names = _clean_stage_names(data.get("stages"))
+    next_step = _text(data.get("next_step"), "next_step")
+    notes = _text(data.get("notes"), "notes")
+    ongoing = _bool(data.get("ongoing", False), "ongoing")
+    hoped = _date(data.get("hoped_for_date"))
+    stamp = now()
+    low = db.execute("SELECT MIN(sort_order) FROM projects").fetchone()[0]
+    sort_order = (low if low is not None else 1) - 1
+    try:
+        cur = db.execute(
+            "INSERT INTO projects(name, next_step, notes, ongoing, hoped_for_date, sort_order, "
+            "created_at, updated_at, last_activity_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (name, next_step, notes, int(ongoing), hoped, sort_order, stamp, stamp, stamp),
+        )
+    except sqlite3.IntegrityError:
+        db.rollback()
+        raise Conflict(f'A project named "{name}" already exists')
+    pid = cur.lastrowid
+    for i, sname in enumerate(stage_names):
+        db.execute("INSERT INTO stages(project_id, name, position) VALUES (?,?,?)", (pid, sname, i))
+    stages = _stages_for(db, [pid])[pid]
+    current = stages[0]
+    if data.get("current_stage") not in (None, ""):
+        try:
+            current = resolve_stage(stages, data["current_stage"])
+        except ServiceError:
+            db.rollback()
+            raise
+    db.execute("UPDATE projects SET current_stage_id=? WHERE id=?", (current["id"], pid))
+    _set_tags(db, pid, tags)
+    _add_log(db, pid, "Project created", source, True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def update_project(db, pid, data, source="web"):
+    _check_source(source)
+    if not isinstance(data, dict):
+        raise Invalid("A JSON object is required")
+    row = _row(db, pid)
+    expected = data.get("if_updated_at")
+    if expected and expected != row["updated_at"]:
+        raise Conflict(
+            "This project changed since you opened it. Reload it and try again.",
+            {"updated_at": row["updated_at"]},
+        )
+    sets, params, logs = [], [], []
+    if "name" in data:
+        name = _text(data["name"], "name", MAX_NAME, required=True)
+        if name != row["name"]:
+            sets.append("name=?")
+            params.append(name)
+            logs.append(f'Renamed from "{row["name"]}" to "{name}"')
+    if "next_step" in data:
+        sets.append("next_step=?")
+        params.append(_text(data["next_step"], "next_step"))
+    if "notes" in data:
+        sets.append("notes=?")
+        params.append(_text(data["notes"], "notes"))
+    if "ongoing" in data:
+        ongoing = _bool(data["ongoing"], "ongoing")
+        if ongoing != bool(row["ongoing"]):
+            logs.append("Marked as ongoing" if ongoing else "No longer marked as ongoing")
+        sets.append("ongoing=?")
+        params.append(int(ongoing))
+    if "hoped_for_date" in data:
+        sets.append("hoped_for_date=?")
+        params.append(_date(data["hoped_for_date"]))
+    if "linkwarden_ref" in data:
+        ref = data["linkwarden_ref"]
+        if ref is None:
+            sets += ["linkwarden_type=NULL", "linkwarden_id=NULL", "linkwarden_name=NULL"]
+            logs.append("Unlinked from Linkwarden")
+        else:
+            if not isinstance(ref, dict) or ref.get("type") not in ("collection", "tag") or not isinstance(ref.get("id"), int):
+                raise Invalid('linkwarden_ref must be null or {"type": "collection"|"tag", "id": number, "name": text}')
+            lname = _text(ref.get("name") or "", "linkwarden name", 200)
+            sets += ["linkwarden_type=?", "linkwarden_id=?", "linkwarden_name=?"]
+            params += [ref["type"], ref["id"], lname]
+            logs.append(f'Linked to Linkwarden {ref["type"]} "{lname}"')
+    tags = _clean_tags(data["tags"]) if "tags" in data else None
+    archived = _bool(data["archived"], "archived") if "archived" in data else None
+    if sets:
+        try:
+            db.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id=?", params + [pid])
+        except sqlite3.IntegrityError:
+            db.rollback()
+            raise Conflict(f'A project named "{data.get("name")}" already exists')
+    if tags is not None:
+        _set_tags(db, pid, tags)
+    for text in logs:
+        _add_log(db, pid, text, source, True)
+    if sets or tags is not None:
+        _touch(db, pid, fields=True)
+    if archived is not None and archived != bool(row["archived"]):
+        _set_archived(db, pid, archived, source)
+    db.commit()
+    return get_project(db, pid)
+
+
+def _set_archived(db, pid, archived, source):
+    try:
+        db.execute("UPDATE projects SET archived=? WHERE id=?", (int(archived), pid))
+    except sqlite3.IntegrityError:
+        db.rollback()
+        raise Conflict("Another active project already has this name. Rename one of them first.")
+    _add_log(db, pid, "Archived" if archived else "Restored from archive", source, True)
+    _touch(db, pid, fields=True)
+
+
+def archive_project(db, pid, source="web"):
+    return update_project(db, pid, {"archived": True}, source)
+
+
+def restore_project(db, pid, source="web"):
+    return update_project(db, pid, {"archived": False}, source)
+
+
+def delete_project(db, pid):
+    """Web UI only. Not exposed through the API or the chat."""
+    _row(db, pid)
+    db.execute("DELETE FROM projects WHERE id=?", (pid,))
+    db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM project_tags)")
+    db.commit()
+
+
+def reorder(db, ids):
+    """Put the given projects in the given relative order.
+
+    They keep occupying the same slots in the overall order that they held
+    before, so reordering a filtered list does not disturb other projects.
+    """
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or len(set(ids)) != len(ids):
+        raise Invalid("ids must be a list of unique project ids")
+    if not ids:
+        return
+    marks = ",".join("?" * len(ids))
+    rows = db.execute(f"SELECT id, sort_order FROM projects WHERE id IN ({marks})", ids).fetchall()
+    if len(rows) != len(ids):
+        raise NotFound("One or more projects were not found")
+    slots = sorted(r["sort_order"] for r in rows)
+    if len(set(slots)) != len(slots):
+        # Equal values would make the order ambiguous: renumber everything first.
+        for i, r in enumerate(db.execute("SELECT id FROM projects ORDER BY sort_order, id").fetchall()):
+            db.execute("UPDATE projects SET sort_order=? WHERE id=?", (i, r["id"]))
+        slots = sorted(r[0] for r in db.execute(f"SELECT sort_order FROM projects WHERE id IN ({marks})", ids))
+    for pid, slot in zip(ids, slots):
+        db.execute("UPDATE projects SET sort_order=? WHERE id=?", (slot, pid))
+    db.commit()
+
+
+# -------------------------------------------------------------------- stages
+
+def _log_stage_change(db, pid, old, new, source):
+    _add_log(db, pid, f"Stage: {old} → {new}", source, True)
+
+
+def set_current_stage(db, pid, stage_ref, source="web"):
+    _check_source(source)
+    row = _row(db, pid)
+    stages = _stages_for(db, [pid])[pid]
+    target = resolve_stage(stages, stage_ref)
+    old = next((s for s in stages if s["id"] == row["current_stage_id"]), stages[0])
+    if target["id"] != old["id"]:
+        db.execute("UPDATE projects SET current_stage_id=? WHERE id=?", (target["id"], pid))
+        _log_stage_change(db, pid, old["name"], target["name"], source)
+        _touch(db, pid, fields=True)
+        db.commit()
+    return get_project(db, pid)
+
+
+def insert_stage(db, pid, name, position=None, source="web"):
+    """`position` is a 0-based index: 0 inserts at the start, the stage count at the end."""
+    _check_source(source)
+    _row(db, pid)
+    name = _text(name, "stage name", MAX_STAGE_NAME, required=True)
+    count = db.execute("SELECT COUNT(*) FROM stages WHERE project_id=?", (pid,)).fetchone()[0]
+    if count >= 50:
+        raise Invalid("a project can have at most 50 stages")
+    if position is None:
+        position = count
+    if isinstance(position, bool) or not isinstance(position, int) or not 0 <= position <= count:
+        raise Invalid(f"position must be a number from 0 to {count}")
+    db.execute("UPDATE stages SET position=position+1 WHERE project_id=? AND position>=?", (pid, position))
+    db.execute("INSERT INTO stages(project_id, name, position) VALUES (?,?,?)", (pid, name, position))
+    _renumber(db, pid)
+    _add_log(db, pid, f'Stage added: {name}', source, True)
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def remove_stage(db, pid, stage_ref, source="web"):
+    _check_source(source)
+    row = _row(db, pid)
+    stages = _stages_for(db, [pid])[pid]
+    if len(stages) <= 1:
+        raise Invalid("A project must keep at least one stage")
+    target = resolve_stage(stages, stage_ref)
+    index = stages.index(target)
+    if target["id"] == row["current_stage_id"]:
+        neighbour = stages[index - 1] if index > 0 else stages[1]
+        db.execute("UPDATE projects SET current_stage_id=? WHERE id=?", (neighbour["id"], pid))
+        _log_stage_change(db, pid, target["name"], neighbour["name"], source)
+    db.execute("DELETE FROM stages WHERE id=?", (target["id"],))
+    _renumber(db, pid)
+    _add_log(db, pid, f'Stage removed: {target["name"]}', source, True)
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def rename_stage(db, pid, stage_ref, new_name, source="web"):
+    _check_source(source)
+    _row(db, pid)
+    stages = _stages_for(db, [pid])[pid]
+    target = resolve_stage(stages, stage_ref)
+    new_name = _text(new_name, "stage name", MAX_STAGE_NAME, required=True)
+    db.execute("UPDATE stages SET name=? WHERE id=?", (new_name, target["id"]))
+    _add_log(db, pid, f'Stage renamed: {target["name"]} → {new_name}', source, True)
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def move_stage(db, pid, stage_ref, position, source="web"):
+    _check_source(source)
+    _row(db, pid)
+    stages = _stages_for(db, [pid])[pid]
+    target = resolve_stage(stages, stage_ref)
+    if isinstance(position, bool) or not isinstance(position, int) or not 0 <= position < len(stages):
+        raise Invalid(f"position must be a number from 0 to {len(stages) - 1}")
+    order = [s["id"] for s in stages if s["id"] != target["id"]]
+    order.insert(position, target["id"])
+    for i, sid in enumerate(order):
+        db.execute("UPDATE stages SET position=? WHERE id=?", (i, sid))
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def replace_stages(db, pid, names, current_stage=None, source="web"):
+    _check_source(source)
+    row = _row(db, pid)
+    names = _clean_stage_names(names)
+    old = _stages_for(db, [pid])[pid]
+    old_current = next((s["name"] for s in old if s["id"] == row["current_stage_id"]), None)
+    db.execute("DELETE FROM stages WHERE project_id=?", (pid,))
+    for i, n in enumerate(names):
+        db.execute("INSERT INTO stages(project_id, name, position) VALUES (?,?,?)", (pid, n, i))
+    stages = _stages_for(db, [pid])[pid]
+    if current_stage not in (None, ""):
+        try:
+            current = resolve_stage(stages, current_stage)
+        except ServiceError:
+            db.rollback()
+            raise
+    else:
+        current = next((s for s in stages if s["name"].lower() == (old_current or "").lower()), stages[0])
+    db.execute("UPDATE projects SET current_stage_id=? WHERE id=?", (current["id"], pid))
+    _add_log(db, pid, "Stages changed: " + " → ".join(names), source, True)
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+# ----------------------------------------------------------------------- log
+
+def add_log(db, pid, text, source="web"):
+    _check_source(source)
+    _row(db, pid)
+    text = _text(text, "text", required=True).strip()
+    _add_log(db, pid, text, source, False)
+    _touch(db, pid)
+    db.commit()
+    return list_log(db, pid, limit=1)[0]
+
+
+def list_log(db, pid, limit=50, offset=0):
+    _row(db, pid)
+    try:
+        limit, offset = max(1, min(int(limit), 500)), max(0, int(offset))
+    except (TypeError, ValueError):
+        raise Invalid("limit and offset must be numbers")
+    rows = db.execute(
+        "SELECT id, ts, text, source, auto FROM log WHERE project_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+        (pid, limit, offset),
+    ).fetchall()
+    return [
+        {"id": r["id"], "ts": r["ts"], "text": r["text"], "source": r["source"], "auto": bool(r["auto"])}
+        for r in rows
+    ]
+
+
+# ------------------------------------------------------------ project lookup
+
+def find_project(db, ref, include_archived=False):
+    """Find a project by id or by (partial) name. Used by the chat."""
+    archived_clause = "" if include_archived else " AND archived=0"
+    if isinstance(ref, int) and not isinstance(ref, bool):
+        row = db.execute(f"SELECT * FROM projects WHERE id=?{archived_clause}", (ref,)).fetchone()
+        if row:
+            return row
+        raise NotFound(f"No project with id {ref}")
+    if not isinstance(ref, str) or not ref.strip():
+        raise Invalid("project is required")
+    text = ref.strip()
+    if text.isdigit():
+        row = db.execute(f"SELECT * FROM projects WHERE id=?{archived_clause}", (int(text),)).fetchone()
+        if row:
+            return row
+    exact = db.execute(
+        f"SELECT * FROM projects WHERE lower(name)=lower(?){archived_clause}", (text,)
+    ).fetchall()
+    if len(exact) == 1:
+        return exact[0]
+    like = "%" + text.lower().replace("%", r"\%").replace("_", r"\_") + "%"
+    partial = db.execute(
+        f"SELECT * FROM projects WHERE lower(name) LIKE ? ESCAPE '\\'{archived_clause} ORDER BY sort_order",
+        (like,),
+    ).fetchall()
+    if len(partial) == 1:
+        return partial[0]
+    if len(partial) > 1:
+        raise Ambiguous(
+            f'"{ref}" matches more than one project. Ask the owner which one.',
+            {"candidates": [r["name"] for r in partial]},
+        )
+    raise NotFound(f'No project matches "{ref}"')
+
+
+# ------------------------------------------------------------- settings/export
+
+SETTING_KEYS = ("ollama_url", "ollama_model", "linkwarden_url")
+
+
+def get_settings(db):
+    stored = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM settings")}
+    defaults = {
+        "ollama_url": os.environ.get("OLLAMA_URL", "http://localhost:11434"),
+        "ollama_model": os.environ.get("OLLAMA_MODEL", "llama3.1"),
+        "linkwarden_url": os.environ.get("LINKWARDEN_URL", ""),
+    }
+    return {k: stored.get(k, defaults[k]) for k in SETTING_KEYS}
+
+
+def set_settings(db, data):
+    if not isinstance(data, dict):
+        raise Invalid("A JSON object is required")
+    for key in SETTING_KEYS:
+        if key not in data:
+            continue
+        value = _text(data[key], key, 500).strip()
+        if key.endswith("_url") and value and not re.match(r"^https?://", value):
+            raise Invalid(f"{key} must start with http:// or https://")
+        db.execute("INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value.rstrip("/")))
+    db.commit()
+    return get_settings(db)
+
+
+def export_all(db):
+    projects = []
+    for archived in (False, True):
+        offset = 0
+        while True:
+            page = list_projects(db, archived=archived, limit=500, offset=offset)["projects"]
+            projects += page
+            if len(page) < 500:
+                break
+            offset += 500
+    for p in projects:
+        p["log"] = list_log(db, p["id"], limit=500)
+    return {"exported_at": now(), "projects": projects}

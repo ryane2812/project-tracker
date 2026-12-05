@@ -1,0 +1,420 @@
+"""Built-in chat backed by a local Ollama server.
+
+The model can only call the tools listed in TOOLS. There is deliberately no
+tool that deletes anything, and `execute_tool` refuses any other name, so the
+server (not just the model) enforces that.
+"""
+import json
+import logging
+from datetime import date
+
+import requests
+
+from . import links, service
+from .linkwarden import LinkwardenError
+
+log = logging.getLogger(__name__)
+MAX_ROUNDS = 8
+HISTORY_LIMIT = 60
+
+
+class ChatError(Exception):
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+SYSTEM_PROMPT = """You are the assistant inside the owner's personal Project Tracker. Today is {today}.
+Use the tools to read or change tracker data. Never invent projects, stages, notes or dates.
+- If the owner's words could mean more than one project, or you are unsure which project they mean, ask them instead of guessing.
+- To create a project, first talk through the stages with the owner and suggest tags, then call propose_project. Nothing is saved until the owner confirms the proposal shown in the chat.
+- When the owner says they did something on a project, call add_log_entry with a short factual sentence.
+- You cannot delete projects, log entries, notes or links. If asked, say that deleting is done in the web app (you can archive projects).
+- For "what should I work on?" questions, use list_projects (for example sort by last_activity) and use only what the tracker contains: stage, next step, notes, recent activity, the ongoing flag, hoped-for dates and tags. Give a short ranked list with a one-line reason each, say when information is missing, and respect limits the owner states (a tag, time available). Only change the order through propose_reorder, which the owner must confirm.
+- Keep replies short and plain."""
+
+_PROJECT = {"type": "string", "description": "Project name (or id)"}
+
+
+def _tool(name, description, properties, required=()):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": list(required)},
+        },
+    }
+
+
+TOOLS = [
+    _tool(
+        "list_projects",
+        "List projects as compact summaries (name, tags, stage, next step, last activity). Use sort=last_activity to see what has gone quiet.",
+        {
+            "query": {"type": "string", "description": "Search text"},
+            "tag": {"type": "string"},
+            "include_archived": {"type": "boolean"},
+            "sort": {"type": "string", "enum": ["order", "last_activity", "name"]},
+            "limit": {"type": "integer", "description": "Default 30, maximum 100"},
+        },
+    ),
+    _tool("get_project", "Get one project with its stages, notes and recent log entries.", {"project": _PROJECT}, ["project"]),
+    _tool(
+        "propose_project",
+        "Propose a new project for the owner to confirm. Does not save anything by itself.",
+        {
+            "name": {"type": "string"},
+            "stages": {"type": "array", "items": {"type": "string"}, "description": "Ordered stage names"},
+            "current_stage": {"type": "string", "description": "Name of the stage it is at now (default: first)"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "next_step": {"type": "string"},
+            "notes": {"type": "string"},
+            "ongoing": {"type": "boolean"},
+            "hoped_for_date": {"type": "string", "description": "YYYY-MM-DD, optional"},
+        },
+        ["name", "stages"],
+    ),
+    _tool(
+        "update_project",
+        "Change a project's name, tags, next step, notes, ongoing flag or hoped-for date. Only send what changes.",
+        {
+            "project": _PROJECT,
+            "name": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}, "description": "The complete tag list"},
+            "next_step": {"type": "string"},
+            "notes": {"type": "string", "description": "The complete notes text"},
+            "ongoing": {"type": "boolean"},
+            "hoped_for_date": {"type": "string", "description": "YYYY-MM-DD or empty to clear"},
+        },
+        ["project"],
+    ),
+    _tool("add_log_entry", "Append a dated entry to a project's activity log.", {"project": _PROJECT, "text": {"type": "string"}}, ["project", "text"]),
+    _tool("set_current_stage", "Set the stage a project is at (any stage, forwards or backwards).", {"project": _PROJECT, "stage": {"type": "string", "description": "Stage name or number"}}, ["project", "stage"]),
+    _tool(
+        "add_stage",
+        "Insert a stage into a project.",
+        {"project": _PROJECT, "name": {"type": "string"}, "position": {"type": "integer", "description": "1-based position; default is the end"}},
+        ["project", "name"],
+    ),
+    _tool("remove_stage", "Remove a stage from a project (a project keeps at least one stage).", {"project": _PROJECT, "stage": {"type": "string"}}, ["project", "stage"]),
+    _tool("rename_stage", "Rename a stage.", {"project": _PROJECT, "stage": {"type": "string"}, "new_name": {"type": "string"}}, ["project", "stage", "new_name"]),
+    _tool("archive_project", "Archive a project (hides it from the main list; it can be restored).", {"project": _PROJECT}, ["project"]),
+    _tool("restore_project", "Restore an archived project.", {"project": _PROJECT}, ["project"]),
+    _tool(
+        "propose_reorder",
+        "Propose a new manual order for some projects, for the owner to confirm.",
+        {"projects": {"type": "array", "items": {"type": "string"}, "description": "Project names in the desired order"}},
+        ["projects"],
+    ),
+    _tool("list_tags", "List the tags in use.", {}),
+    _tool("get_links", "Show the Linkwarden bookmarks for a project's linked collection or tag.", {"project": _PROJECT}, ["project"]),
+    _tool("add_link", "Add a bookmark to the project's Linkwarden collection or tag.", {"project": _PROJECT, "url": {"type": "string"}, "name": {"type": "string"}}, ["project", "url"]),
+    _tool("snapshot_link", "Ask Linkwarden to snapshot (archive) a bookmark.", {"project": _PROJECT, "link_id": {"type": "integer"}}, ["project", "link_id"]),
+]
+TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+
+
+def _summary(p):
+    return {
+        "id": p["id"],
+        "name": p["name"],
+        "tags": p["tags"],
+        "stage": f'{p["stage_number"]} of {p["stage_count"]}: {p["current_stage"]["name"] if p["current_stage"] else ""}',
+        "status": p["status"],
+        "ongoing": p["ongoing"],
+        "next_step": p["next_step"],
+        "hoped_for_date": p["hoped_for_date"],
+        "last_activity_at": p["last_activity_at"],
+        "manual_order_rank": None,
+    }
+
+
+def _full(p):
+    out = {k: p[k] for k in ("id", "name", "tags", "next_step", "notes", "ongoing", "hoped_for_date", "status", "archived", "last_activity_at")}
+    out["stages"] = [s["name"] for s in p["stages"]]
+    out["current_stage"] = p["current_stage"]["name"] if p["current_stage"] else None
+    out["linkwarden"] = p["linkwarden_ref"]
+    out["recent_log"] = [{"ts": e["ts"], "text": e["text"]} for e in p.get("log", [])[:10]]
+    return out
+
+
+def _pid(db, ref, include_archived=False):
+    return service.find_project(db, ref, include_archived)["id"]
+
+
+def _proposal(db, conversation_id, kind, payload):
+    pid = db.execute(
+        "INSERT INTO proposals(conversation_id, kind, payload, created_at) VALUES (?,?,?,?)",
+        (conversation_id, kind, json.dumps(payload), service.now()),
+    ).lastrowid
+    db.commit()
+    return pid
+
+
+def execute_tool(db, conversation_id, name, args):
+    """Run one tool. Returns (result, display_text). Never raises."""
+    if name not in TOOL_NAMES:
+        return {"error": f"Unknown tool: {name}"}, None
+    if not isinstance(args, dict):
+        args = {}
+    try:
+        return _run(db, conversation_id, name, args)
+    except service.ServiceError as exc:
+        return {"error": exc.message, **exc.extra}, None
+    except LinkwardenError as exc:
+        return {"error": exc.message}, None
+    except Exception:  # pragma: no cover - defensive
+        log.exception("tool %s failed", name)
+        db.rollback()
+        return {"error": "Internal error while running that action"}, None
+
+
+def _run(db, cid, name, a):
+    S = service
+    if name == "list_projects":
+        limit = a.get("limit") if isinstance(a.get("limit"), int) else 30
+        res = S.list_projects(
+            db,
+            tag=a.get("tag") or None,
+            archived=bool(a.get("include_archived")),
+            q=a.get("query") or None,
+            sort=a.get("sort") or "order",
+            limit=min(max(limit, 1), 100),
+        )
+        items = []
+        for rank, p in enumerate(res["projects"], start=1):
+            s = _summary(p)
+            if (a.get("sort") or "order") == "order":
+                s["manual_order_rank"] = rank
+            else:
+                s.pop("manual_order_rank")
+            items.append(s)
+        return {"total": res["total"], "projects": items}, None
+    if name == "get_project":
+        return _full(S.get_project(db, _pid(db, a.get("project"), True), log_limit=10)), None
+    if name == "propose_project":
+        payload = {
+            "name": a.get("name"),
+            "stages": a.get("stages"),
+            "current_stage": a.get("current_stage") or None,
+            "tags": a.get("tags") or [],
+            "next_step": a.get("next_step") or "",
+            "notes": a.get("notes") or "",
+            "ongoing": bool(a.get("ongoing")),
+            "hoped_for_date": a.get("hoped_for_date") or None,
+        }
+        # Validate now so the owner is never shown a proposal that cannot be saved.
+        S._text(payload["name"], "name", S.MAX_NAME, required=True)
+        stage_names = S._clean_stage_names(payload["stages"])
+        S._clean_tags(payload["tags"])
+        S._date(payload["hoped_for_date"])
+        if db.execute("SELECT 1 FROM projects WHERE archived=0 AND lower(name)=lower(?)", (payload["name"].strip(),)).fetchone():
+            raise S.Conflict(f'A project named "{payload["name"]}" already exists')
+        payload["stages"] = stage_names
+        pid = _proposal(db, cid, "project", payload)
+        return (
+            {"status": "proposed", "proposal_id": pid, "note": "Shown to the owner for confirmation. Not saved yet."},
+            f'Proposed new project "{payload["name"].strip()}" (waiting for your confirmation)',
+        )
+    if name == "update_project":
+        pid = _pid(db, a.get("project"))
+        fields = {k: a[k] for k in ("name", "tags", "next_step", "notes", "ongoing", "hoped_for_date") if k in a}
+        p = S.update_project(db, pid, fields, "chat")
+        return {"ok": True, "project": p["name"]}, f'Updated "{p["name"]}": ' + ", ".join(fields)
+    if name == "add_log_entry":
+        pid = _pid(db, a.get("project"))
+        S.add_log(db, pid, a.get("text"), "chat")
+        pname = db.execute("SELECT name FROM projects WHERE id=?", (pid,)).fetchone()[0]
+        return {"ok": True, "project": pname}, f'Added a log entry to "{pname}"'
+    if name == "set_current_stage":
+        pid = _pid(db, a.get("project"))
+        p = S.set_current_stage(db, pid, a.get("stage"), "chat")
+        return {"ok": True, "current_stage": p["current_stage"]["name"]}, f'"{p["name"]}" is now at: {p["current_stage"]["name"]}'
+    if name == "add_stage":
+        pid = _pid(db, a.get("project"))
+        pos = a.get("position")
+        pos = pos - 1 if isinstance(pos, int) and not isinstance(pos, bool) else None
+        p = S.insert_stage(db, pid, a.get("name"), pos, "chat")
+        return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Added stage "{a.get("name")}" to "{p["name"]}"'
+    if name == "remove_stage":
+        pid = _pid(db, a.get("project"))
+        p = S.remove_stage(db, pid, a.get("stage"), "chat")
+        return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Removed a stage from "{p["name"]}"'
+    if name == "rename_stage":
+        pid = _pid(db, a.get("project"))
+        p = S.rename_stage(db, pid, a.get("stage"), a.get("new_name"), "chat")
+        return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Renamed a stage in "{p["name"]}"'
+    if name == "archive_project":
+        p = S.archive_project(db, _pid(db, a.get("project")), "chat")
+        return {"ok": True}, f'Archived "{p["name"]}"'
+    if name == "restore_project":
+        p = S.restore_project(db, _pid(db, a.get("project"), True), "chat")
+        return {"ok": True}, f'Restored "{p["name"]}"'
+    if name == "propose_reorder":
+        names = a.get("projects")
+        if not isinstance(names, list) or len(names) < 2:
+            raise S.Invalid("projects must list at least two project names")
+        ids, labels = [], []
+        for n in names:
+            row = S.find_project(db, n)
+            if row["id"] not in ids:
+                ids.append(row["id"])
+                labels.append(row["name"])
+        pid = _proposal(db, cid, "reorder", {"ids": ids, "names": labels})
+        return (
+            {"status": "proposed", "proposal_id": pid, "note": "Shown to the owner for confirmation. The order has not changed."},
+            "Proposed a new order (waiting for your confirmation)",
+        )
+    if name == "list_tags":
+        return {"tags": S.list_tags(db)}, None
+    if name == "get_links":
+        return links.get_links(db, _pid(db, a.get("project"))), None
+    if name == "add_link":
+        pid = _pid(db, a.get("project"))
+        link = links.add_link(db, pid, a.get("url"), a.get("name"), "chat")
+        return {"ok": True, "link": link}, f'Added a link: {link["name"]}'
+    if name == "snapshot_link":
+        res = links.snapshot_link(db, _pid(db, a.get("project")), a.get("link_id"))
+        return res, "Asked Linkwarden to snapshot the link"
+    return {"error": f"Unknown tool: {name}"}, None  # pragma: no cover
+
+
+# ------------------------------------------------------------- conversations
+
+def create_conversation(db, title="New chat"):
+    stamp = service.now()
+    cid = db.execute("INSERT INTO conversations(title, created_at, updated_at) VALUES (?,?,?)", (title, stamp, stamp)).lastrowid
+    db.commit()
+    return cid
+
+
+def list_conversations(db):
+    rows = db.execute("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC LIMIT 100").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_conversation(db, cid):
+    conv = db.execute("SELECT id, title, updated_at FROM conversations WHERE id=?", (cid,)).fetchone()
+    if conv is None:
+        raise service.NotFound("Conversation not found")
+    messages = []
+    for r in db.execute("SELECT id, role, content, display, ts FROM messages WHERE conversation_id=? ORDER BY id", (cid,)):
+        if r["role"] in ("user", "assistant") and r["content"].strip():
+            messages.append({"id": r["id"], "role": r["role"], "text": r["content"], "ts": r["ts"]})
+        elif r["role"] == "tool" and r["display"]:
+            messages.append({"id": r["id"], "role": "action", "text": r["display"], "ts": r["ts"]})
+    proposals = []
+    for r in db.execute("SELECT id, kind, payload, status, result FROM proposals WHERE conversation_id=? ORDER BY id", (cid,)):
+        proposals.append({"id": r["id"], "kind": r["kind"], "payload": json.loads(r["payload"]), "status": r["status"], "result": json.loads(r["result"]) if r["result"] else None})
+    return {"id": conv["id"], "title": conv["title"], "messages": messages, "proposals": proposals}
+
+
+def _store(db, cid, role, content="", tool_calls=None, tool_name=None, display=None):
+    db.execute(
+        "INSERT INTO messages(conversation_id, role, content, tool_calls, tool_name, display, ts) VALUES (?,?,?,?,?,?,?)",
+        (cid, role, content or "", json.dumps(tool_calls) if tool_calls else None, tool_name, display, service.now()),
+    )
+    db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (service.now(), cid))
+    db.commit()
+
+
+def _history(db, cid):
+    rows = db.execute("SELECT role, content, tool_calls, tool_name FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?", (cid, HISTORY_LIMIT)).fetchall()
+    rows = list(reversed(rows))
+    while rows and rows[0]["role"] == "tool":
+        rows.pop(0)
+    out = []
+    for r in rows:
+        if r["role"] == "assistant":
+            m = {"role": "assistant", "content": r["content"]}
+            if r["tool_calls"]:
+                m["tool_calls"] = json.loads(r["tool_calls"])
+            out.append(m)
+        elif r["role"] == "tool":
+            out.append({"role": "tool", "content": r["content"], "tool_name": r["tool_name"]})
+        else:
+            out.append({"role": "user", "content": r["content"]})
+    return out
+
+
+def _ollama(settings, messages):
+    url = settings["ollama_url"].rstrip("/") + "/api/chat"
+    body = {
+        "model": settings["ollama_model"],
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())}] + messages,
+        "tools": TOOLS,
+        "stream": False,
+    }
+    try:
+        resp = requests.post(url, json=body, timeout=300)
+    except requests.RequestException as exc:
+        raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
+    if resp.status_code == 404:
+        raise ChatError(f'Ollama does not have the model "{settings["ollama_model"]}". Check the model name in Settings.')
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            detail = resp.json().get("error", "")
+        except ValueError:
+            pass
+        if "tool" in detail.lower():
+            raise ChatError(f'The model "{settings["ollama_model"]}" does not support tool calling. Pick a model that does in Settings.')
+        raise ChatError(f"Ollama returned an error (HTTP {resp.status_code}). {detail}".strip())
+    try:
+        return resp.json()["message"]
+    except (ValueError, KeyError):
+        raise ChatError("Ollama sent a reply the app could not read")
+
+
+def send_message(db, cid, text):
+    text = service._text(text, "message", 4000, required=True).strip()
+    conv = db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()
+    if conv is None:
+        raise service.NotFound("Conversation not found")
+    if conv["title"] == "New chat":
+        db.execute("UPDATE conversations SET title=? WHERE id=?", (text[:60], cid))
+    _store(db, cid, "user", text)
+    settings = service.get_settings(db)
+    for _ in range(MAX_ROUNDS):
+        msg = _ollama(settings, _history(db, cid))
+        calls = msg.get("tool_calls") or []
+        _store(db, cid, "assistant", msg.get("content") or "", calls)
+        if not calls:
+            break
+        for call in calls:
+            fn = call.get("function", {}) if isinstance(call, dict) else {}
+            name, args = fn.get("name", ""), fn.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            result, display = execute_tool(db, cid, name, args)
+            _store(db, cid, "tool", json.dumps(result), tool_name=name, display=display)
+    else:
+        _store(db, cid, "assistant", "I stopped because that took too many steps. Try asking in smaller pieces.")
+    return get_conversation(db, cid)
+
+
+def resolve_proposal(db, proposal_id, confirm):
+    row = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    if row is None:
+        raise service.NotFound("Proposal not found")
+    if row["status"] != "pending":
+        raise service.Conflict("That proposal was already handled")
+    payload = json.loads(row["payload"])
+    result = None
+    if confirm:
+        if row["kind"] == "project":
+            p = service.create_project(db, payload, "chat")
+            result = {"project_id": p["id"], "name": p["name"]}
+        else:
+            service.reorder(db, payload["ids"])
+            result = {"ids": payload["ids"]}
+    db.execute(
+        "UPDATE proposals SET status=?, result=? WHERE id=?",
+        ("confirmed" if confirm else "dismissed", json.dumps(result) if result else None, proposal_id),
+    )
+    db.commit()
+    return {"status": "confirmed" if confirm else "dismissed", "result": result}

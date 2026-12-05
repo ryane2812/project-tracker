@@ -1,0 +1,258 @@
+"""HTTP routes.
+
+The same route table is mounted twice:
+  /api/v1  for outside agents: bearer token required, entries are tagged "api".
+  /ui      for the web app: no login (LAN/Tailscale only), entries tagged "web".
+           The UI also gets the routes that must never be reachable by agents
+           (deleting a project, settings, export, chat).
+"""
+import hmac
+
+from flask import Blueprint, current_app, jsonify, request
+
+from . import chat, links, service
+from .db import get_db
+from .linkwarden import LinkwardenError
+
+
+def _body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise service.Invalid("A JSON object is required")
+    return data
+
+
+def _page_args():
+    return request.args.get("limit", 100), request.args.get("offset", 0)
+
+
+def make_blueprint(name, source, is_api):
+    bp = Blueprint(name, __name__)
+
+    @bp.before_request
+    def guard():
+        if is_api:
+            token = current_app.config.get("API_TOKEN", "")
+            header = request.headers.get("Authorization", "")
+            given = header[7:] if header.lower().startswith("bearer ") else ""
+            if not token or not given or not hmac.compare_digest(given.encode(), token.encode()):
+                return jsonify(error="unauthorized", message="A valid bearer token is required"), 401
+        elif request.method not in ("GET", "HEAD", "OPTIONS"):
+            # A custom header forces a browser preflight, so other websites cannot
+            # make the owner's browser change data on the LAN.
+            if request.headers.get("X-Requested-With") != "tracker":
+                return jsonify(error="forbidden", message="Missing X-Requested-With header"), 403
+
+    def db():
+        return get_db()
+
+    # ------------------------------------------------------------- projects
+    @bp.get("/projects")
+    def list_projects():
+        limit, offset = _page_args()
+        return jsonify(
+            service.list_projects(
+                db(),
+                tag=request.args.get("tag"),
+                archived=request.args.get("archived") in ("1", "true", "yes"),
+                q=request.args.get("q"),
+                sort=request.args.get("sort", "order"),
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    @bp.post("/projects")
+    def create_project():
+        return jsonify(service.create_project(db(), _body(), source)), 201
+
+    @bp.get("/projects/<int:pid>")
+    def get_project(pid):
+        return jsonify(service.get_project(db(), pid))
+
+    @bp.patch("/projects/<int:pid>")
+    def patch_project(pid):
+        return jsonify(service.update_project(db(), pid, _body(), source))
+
+    @bp.post("/projects/reorder")
+    def reorder():
+        service.reorder(db(), _body().get("ids"))
+        return jsonify(ok=True)
+
+    # --------------------------------------------------------------- stages
+    @bp.put("/projects/<int:pid>/stages")
+    def replace_stages(pid):
+        data = _body()
+        return jsonify(service.replace_stages(db(), pid, data.get("stages"), data.get("current_stage"), source))
+
+    @bp.post("/projects/<int:pid>/stages")
+    def insert_stage(pid):
+        data = _body()
+        return jsonify(service.insert_stage(db(), pid, data.get("name"), data.get("position"), source)), 201
+
+    @bp.patch("/projects/<int:pid>/stages/<int:sid>")
+    def patch_stage(pid, sid):
+        data = _body()
+        project = None
+        if "name" in data:
+            project = service.rename_stage(db(), pid, sid_ref(pid, sid), data["name"], source)
+        if "position" in data:
+            project = service.move_stage(db(), pid, sid_ref(pid, sid), data["position"], source)
+        if project is None:
+            raise service.Invalid("Send a new name and/or position")
+        return jsonify(project)
+
+    def sid_ref(pid, sid):
+        stages = service._stages_for(db(), [pid]).get(pid)
+        service._row(db(), pid)
+        for i, s in enumerate(stages or []):
+            if s["id"] == sid:
+                return i + 1
+        raise service.NotFound(f"Stage {sid} not found")
+
+    @bp.delete("/projects/<int:pid>/stages/<int:sid>")
+    def delete_stage(pid, sid):
+        return jsonify(service.remove_stage(db(), pid, sid_ref(pid, sid), source))
+
+    @bp.post("/projects/<int:pid>/current-stage")
+    def current_stage(pid):
+        data = _body()
+        ref = data.get("stage_id", data.get("stage"))
+        if "stage_id" in data:
+            ref = sid_ref(pid, data["stage_id"])
+        return jsonify(service.set_current_stage(db(), pid, ref, source))
+
+    # ------------------------------------------------------------------ log
+    @bp.get("/projects/<int:pid>/log")
+    def get_log(pid):
+        limit, offset = _page_args()
+        return jsonify(log=service.list_log(db(), pid, limit, offset))
+
+    @bp.post("/projects/<int:pid>/log")
+    def post_log(pid):
+        data = _body()
+        entry_source = source
+        if is_api and data.get("source") in ("chat", "api"):
+            entry_source = data["source"]
+        return jsonify(service.add_log(db(), pid, data.get("text"), entry_source)), 201
+
+    @bp.get("/tags")
+    def tags():
+        return jsonify(tags=service.list_tags(db()))
+
+    # ------------------------------------------------------------ linkwarden
+    @bp.get("/projects/<int:pid>/links")
+    def get_links(pid):
+        return jsonify(links.get_links(db(), pid))
+
+    @bp.post("/projects/<int:pid>/links")
+    def post_link(pid):
+        data = _body()
+        return jsonify(links.add_link(db(), pid, data.get("url"), data.get("name"), source)), 201
+
+    @bp.post("/projects/<int:pid>/links/<int:link_id>/snapshot")
+    def snapshot(pid, link_id):
+        return jsonify(links.snapshot_link(db(), pid, link_id))
+
+    @bp.get("/linkwarden/collections")
+    def lw_collections():
+        return jsonify(collections=links.client_for(db()).collections())
+
+    @bp.get("/linkwarden/tags")
+    def lw_tags():
+        return jsonify(tags=links.client_for(db()).tags())
+
+    if is_api:
+        return bp
+
+    # ------------------------------------------------- web-UI-only routes
+    @bp.delete("/projects/<int:pid>")
+    def delete_project(pid):
+        service.delete_project(db(), pid)
+        return jsonify(ok=True)
+
+    @bp.get("/settings")
+    def get_settings():
+        out = service.get_settings(db())
+        out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
+        out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
+        return jsonify(out)
+
+    @bp.put("/settings")
+    def put_settings():
+        out = service.set_settings(db(), _body())
+        out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
+        out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
+        return jsonify(out)
+
+    @bp.get("/export")
+    def export():
+        return jsonify(service.export_all(db()))
+
+    @bp.get("/chat/conversations")
+    def conversations():
+        return jsonify(conversations=chat.list_conversations(db()))
+
+    @bp.post("/chat/conversations")
+    def new_conversation():
+        return jsonify(chat.get_conversation(db(), chat.create_conversation(db()))), 201
+
+    @bp.get("/chat/conversations/<int:cid>")
+    def conversation(cid):
+        return jsonify(chat.get_conversation(db(), cid))
+
+    @bp.post("/chat/conversations/<int:cid>/messages")
+    def message(cid):
+        try:
+            return jsonify(chat.send_message(db(), cid, _body().get("text")))
+        except chat.ChatError as exc:
+            return jsonify(error="chat_unavailable", message=exc.message, conversation=chat.get_conversation(db(), cid)), 502
+
+    @bp.post("/chat/proposals/<int:proposal_id>/<action>")
+    def proposal(proposal_id, action):
+        if action not in ("confirm", "dismiss"):
+            raise service.NotFound("Unknown action")
+        return jsonify(chat.resolve_proposal(db(), proposal_id, action == "confirm"))
+
+    return bp
+
+
+OPENAPI_ROUTES = [
+    ("get", "/projects", "List projects (tag, archived, q, sort=order|last_activity|name, limit, offset)"),
+    ("post", "/projects", "Create a project (name, tags, stages, current_stage, next_step, notes, ongoing, hoped_for_date)"),
+    ("get", "/projects/{id}", "Get one project with stages and recent log"),
+    ("patch", "/projects/{id}", "Update name, tags, next_step, notes, ongoing, hoped_for_date, archived, linkwarden_ref"),
+    ("post", "/projects/reorder", "Set the relative manual order of the given project ids"),
+    ("put", "/projects/{id}/stages", "Replace the stage list (stages, optional current_stage)"),
+    ("post", "/projects/{id}/stages", "Insert a stage (name, position = 0-based index)"),
+    ("patch", "/projects/{id}/stages/{stage_id}", "Rename (name) or move (position) a stage"),
+    ("delete", "/projects/{id}/stages/{stage_id}", "Remove a stage (a project keeps at least one)"),
+    ("post", "/projects/{id}/current-stage", "Set the current stage (stage name, 1-based number, or stage_id)"),
+    ("get", "/projects/{id}/log", "Read log entries (newest first)"),
+    ("post", "/projects/{id}/log", "Append a log entry (text)"),
+    ("get", "/tags", "List tags in use"),
+    ("get", "/projects/{id}/links", "Fetch the project's linked Linkwarden bookmarks"),
+    ("post", "/projects/{id}/links", "Add a bookmark to Linkwarden (url, name)"),
+    ("post", "/projects/{id}/links/{link_id}/snapshot", "Ask Linkwarden to snapshot a link"),
+]
+
+
+def openapi_document():
+    paths = {}
+    for method, path, summary in OPENAPI_ROUTES:
+        paths.setdefault(path, {})[method] = {
+            "summary": summary,
+            "security": [{"bearerAuth": []}],
+            "responses": {"200": {"description": "OK"}, "401": {"description": "Missing or wrong token"}},
+        }
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "Project Tracker API",
+            "version": "1.0.0",
+            "description": "No endpoint deletes a project, log entry, note or Linkwarden content.",
+        },
+        "servers": [{"url": "/api/v1"}],
+        "components": {"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}}},
+        "paths": paths,
+    }

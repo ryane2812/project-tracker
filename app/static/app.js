@@ -1,0 +1,546 @@
+'use strict';
+/* Project Tracker web app. No build step. All text is inserted with textContent. */
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const state = {
+  tag: '', q: '', sort: 'order', dir: 1, rows: [], tags: [], detail: null,
+  conv: null, convs: [], chatBusy: false,
+};
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch('/ui' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'tracker' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (!res.ok) {
+    const err = new Error(data.message || `Request failed (${res.status})`);
+    err.status = res.status; err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 4500);
+}
+const fail = (e) => toast(e.message || String(e));
+
+function fmt(ts) {
+  const d = new Date(ts);
+  return isNaN(d) ? ts : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+function ago(ts) {
+  const days = Math.floor((Date.now() - new Date(ts).getTime()) / 86400000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return `${days} days ago`;
+}
+
+/* ------------------------------------------------------------ dialogs */
+function modal({ title, body, ok = 'Save', danger = false }) {
+  const dlg = $('#dlg');
+  dlg.replaceChildren();
+  return new Promise((resolve) => {
+    const form = h('form', { method: 'dialog', class: 'modal' },
+      h('h2', {}, title), body,
+      h('div', { class: 'row end' },
+        h('button', { type: 'button', class: 'btn', onclick: () => dlg.close('cancel') }, 'Cancel'),
+        h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), value: 'ok' }, ok)));
+    dlg.append(form);
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok');
+    dlg.returnValue = '';
+    dlg.showModal();
+  });
+}
+async function askText(title, label, initial = '') {
+  const input = h('input', { type: 'text', value: initial, required: true, 'aria-label': label, maxlength: 200 });
+  const ok = await modal({ title, body: h('div', {}, h('label', {}, label), input) });
+  return ok ? input.value.trim() : null;
+}
+async function confirmDlg(message, ok = 'Delete') {
+  return modal({ title: 'Are you sure?', body: h('p', {}, message), ok, danger: true });
+}
+
+/* ------------------------------------------------------------- shell */
+function buildShell() {
+  const app = $('#app');
+  app.replaceChildren(
+    h('div', { class: 'wrap' },
+      h('header', { class: 'top' },
+        h('h1', {}, h('a', { href: '#/' }, 'Projects')),
+        h('input', { type: 'search', class: 'search', id: 'search', placeholder: 'Search projects', 'aria-label': 'Search projects',
+          oninput: debounce((e) => { state.q = e.target.value.trim(); if (route().name === 'list') showList(); }, 250) }),
+        h('nav', {},
+          h('button', { class: 'btn primary', onclick: newProject }, '+ New project'),
+          h('button', { class: 'btn', onclick: () => toggleChat(true) }, 'Chat'),
+          h('a', { class: 'btn', href: '#/archive', style: 'display:inline-flex;align-items:center;text-decoration:none;color:inherit' }, 'Archive'),
+          h('a', { class: 'btn', href: '#/settings', style: 'display:inline-flex;align-items:center;text-decoration:none;color:inherit' }, 'Settings'))),
+      h('main', { id: 'main' })),
+    h('aside', { id: 'chat', 'aria-label': 'Chat' }));
+}
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+function route() {
+  const hash = location.hash || '#/';
+  let m;
+  if ((m = hash.match(/^#\/p\/(\d+)$/))) return { name: 'detail', id: Number(m[1]) };
+  if (hash === '#/archive') return { name: 'archive' };
+  if (hash === '#/settings') return { name: 'settings' };
+  return { name: 'list' };
+}
+function render() {
+  const r = route();
+  $('#search').style.display = r.name === 'list' ? '' : 'none';
+  ({ list: showList, detail: () => showDetail(r.id), archive: showArchive, settings: showSettings })[r.name]();
+}
+
+/* -------------------------------------------------------------- list */
+async function showList() {
+  const main = $('#main');
+  try {
+    const params = new URLSearchParams({ sort: 'order', limit: '500' });
+    if (state.tag) params.set('tag', state.tag);
+    if (state.q) params.set('q', state.q);
+    const [res, tags] = await Promise.all([api('GET', '/projects?' + params), api('GET', '/tags')]);
+    state.rows = res.projects; state.tags = tags.tags;
+  } catch (e) { fail(e); return; }
+  if (state.tag && !state.tags.some((t) => t.name.toLowerCase() === state.tag.toLowerCase())) state.tag = '';
+  main.replaceChildren(chipBar(), tableView(), cardView());
+  if (!state.rows.length) main.append(h('div', { class: 'empty panel' },
+    state.q || state.tag ? 'No projects match.' : 'No projects yet. Use "+ New project" or ask the chat to plan one with you.'));
+}
+
+function chipBar() {
+  const chip = (label, value) => h('button', { class: 'chip', 'aria-pressed': String(state.tag === value),
+    onclick: () => { state.tag = value; showList(); } }, label);
+  return h('div', { class: 'chips' }, chip('All', ''), state.tags.map((t) => chip(t.name, t.name)));
+}
+
+function sortedRows() {
+  const rows = [...state.rows];
+  const key = { name: (p) => p.name.toLowerCase(), tag: (p) => (p.tags[0] || '').toLowerCase(),
+    progress: (p) => p.stage_number / p.stage_count }[state.sort];
+  if (key) rows.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * state.dir);
+  return rows;
+}
+const canReorder = () => state.sort === 'order';
+
+async function reorderTo(ids) {
+  try { await api('POST', '/projects/reorder', { ids }); await showList(); } catch (e) { fail(e); }
+}
+function moveBy(id, delta) {
+  const ids = state.rows.map((p) => p.id);
+  const i = ids.indexOf(id), j = i + delta;
+  if (j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  reorderTo(ids);
+}
+
+function sortHead(label, key) {
+  const active = state.sort === key;
+  return h('button', { onclick: () => {
+    if (state.sort === key) state.dir = -state.dir; else { state.sort = key; state.dir = 1; }
+    showList();
+  } }, label + (active ? (state.dir === 1 ? ' ↑' : ' ↓') : ''));
+}
+
+function tableView() {
+  const head = h('div', { class: 'grid head' },
+    h('button', { title: 'Back to your own order', onclick: () => { state.sort = 'order'; state.dir = 1; showList(); } }, state.sort === 'order' ? 'Order ✓' : 'Order'),
+    sortHead('Project', 'name'), sortHead('Category', 'tag'), h('span', {}, 'Stage'), sortHead('Progress', 'progress'),
+    h('span', {}, 'Next step'), h('span', {}, 'Status'));
+  const body = sortedRows().map((p) => {
+    const row = h('div', { class: 'grid', draggable: canReorder() ? 'true' : null },
+      canReorder()
+        ? h('span', { class: 'ord' },
+          h('button', { 'aria-label': `Move ${p.name} up`, onclick: () => moveBy(p.id, -1) }, '▲'),
+          h('button', { 'aria-label': `Move ${p.name} down`, onclick: () => moveBy(p.id, 1) }, '▼'))
+        : h('span', {}),
+      h('a', { class: 'name', href: '#/p/' + p.id }, p.name),
+      h('span', { class: 'muted' }, p.tags.join(', ')),
+      h('span', { class: 'stagecol' }, p.current_stage ? p.current_stage.name : ''),
+      h('span', { class: 'prog' }, h('span', { class: 'bar' }, h('span', { style: `width:${Math.round(100 * p.stage_number / p.stage_count)}%` })),
+        h('span', { class: 'small muted' }, `${p.stage_number}/${p.stage_count}`)),
+      h('span', {}, p.next_step),
+      h('span', { class: 'pill ' + p.status }, p.status));
+    if (canReorder()) {
+      row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', String(p.id)); e.dataTransfer.effectAllowed = 'move'; });
+      row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('dragover'); });
+      row.addEventListener('dragleave', () => row.classList.remove('dragover'));
+      row.addEventListener('drop', (e) => {
+        e.preventDefault(); row.classList.remove('dragover');
+        const from = Number(e.dataTransfer.getData('text/plain'));
+        if (!from || from === p.id) return;
+        const ids = state.rows.map((r) => r.id).filter((id) => id !== from);
+        ids.splice(ids.indexOf(p.id), 0, from);
+        reorderTo(ids);
+      });
+    }
+    return row;
+  });
+  return h('div', { class: 'panel table' }, h('div', { class: 'inner' }, head, body));
+}
+
+function cardView() {
+  return h('div', { class: 'cards' }, sortedRows().map((p) => {
+    const cur = p.stage_number - 1;
+    return h('div', { class: 'cardp' },
+      h('div', { class: 't' }, h('a', { class: 'name', href: '#/p/' + p.id }, p.name),
+        p.ongoing ? h('span', { class: 'pill Ongoing' }, 'Ongoing') : null),
+      h('div', { class: 'small muted' }, p.tags.join(', ')),
+      h('div', { class: 'segs' }, p.stages.map((s, i) => h('button', {
+        class: 'seg ' + (i < cur ? 'done' : i === cur ? 'cur' : ''), 'aria-label': `Set stage to ${s.name}`,
+        onclick: async () => { try { await api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id }); await showList(); } catch (e) { fail(e); } },
+      }, h('span', {})))),
+      h('div', { class: 'small stagecol' }, `Stage ${p.stage_number} of ${p.stage_count} · ${p.current_stage ? p.current_stage.name : ''}`),
+      p.next_step ? h('div', {}, 'Next: ' + p.next_step) : null,
+      canReorder() ? h('div', { class: 'row' },
+        h('button', { class: 'btn sm', 'aria-label': `Move ${p.name} up`, onclick: () => moveBy(p.id, -1) }, '▲ Up'),
+        h('button', { class: 'btn sm', 'aria-label': `Move ${p.name} down`, onclick: () => moveBy(p.id, 1) }, '▼ Down')) : null);
+  }));
+}
+
+/* ------------------------------------------------------- new project */
+async function newProject() {
+  const name = h('input', { type: 'text', required: true, maxlength: 200, id: 'np-name' });
+  const tags = h('input', { type: 'text', placeholder: 'garage, network', id: 'np-tags' });
+  const stages = h('textarea', { id: 'np-stages', 'aria-label': 'Stages, one per line' },
+    'Idea\nPlanning\nIn Progress\nBlocked/Waiting\nDone');
+  const body = h('div', {},
+    h('label', { for: 'np-name' }, 'Name'), name,
+    h('label', { for: 'np-tags' }, 'Tags (comma separated)'), tags,
+    h('label', { for: 'np-stages' }, 'Stages (one per line, the first is where it starts)'), stages,
+    h('p', { class: 'small muted' }, 'Want help working out the stages? Cancel and use the Chat button to plan it with the AI.'));
+  if (!(await modal({ title: 'New project', body, ok: 'Create' }))) return;
+  try {
+    const p = await api('POST', '/projects', {
+      name: name.value, tags: tags.value, stages: stages.value.split('\n').map((s) => s.trim()).filter(Boolean),
+    });
+    location.hash = '#/p/' + p.id;
+  } catch (e) { fail(e); }
+}
+
+/* ------------------------------------------------------------ detail */
+async function showDetail(id) {
+  const main = $('#main');
+  try { state.detail = await api('GET', '/projects/' + id); } catch (e) { fail(e); main.replaceChildren(h('div', { class: 'empty panel' }, e.message)); return; }
+  drawDetail();
+}
+
+async function act(fn) {
+  try { state.detail = await fn(); drawDetail(); } catch (e) { fail(e); if (e.status === 409) showDetail(state.detail.id); }
+}
+
+async function saveFields(fields) {
+  const p = state.detail;
+  try {
+    const updated = await api('PATCH', '/projects/' + p.id, { ...fields, if_updated_at: p.updated_at });
+    state.detail = updated;
+    refreshLog();
+  } catch (e) { fail(e); if (e.status === 409) showDetail(p.id); }
+}
+
+function drawDetail() {
+  const p = state.detail;
+  const main = $('#main');
+  const name = h('input', { type: 'text', value: p.name, id: 'd-name', maxlength: 200,
+    onchange: (e) => saveFields({ name: e.target.value }) });
+  const tags = h('input', { type: 'text', value: p.tags.join(', '), id: 'd-tags',
+    onchange: (e) => saveFields({ tags: e.target.value }) });
+  const date = h('input', { type: 'date', value: p.hoped_for_date || '', id: 'd-date',
+    onchange: (e) => saveFields({ hoped_for_date: e.target.value || null }) });
+  const ongoing = h('input', { type: 'checkbox', id: 'd-ongoing', checked: p.ongoing ? true : null,
+    onchange: (e) => saveFields({ ongoing: e.target.checked }) });
+  const next = h('input', { type: 'text', value: p.next_step, id: 'd-next',
+    onchange: (e) => saveFields({ next_step: e.target.value }) });
+  const notes = h('textarea', { id: 'd-notes', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
+  const logbox = h('div', { id: 'logbox' });
+  const linkbox = h('div', { id: 'linkbox' });
+
+  main.replaceChildren(
+    h('p', {}, h('a', { href: '#/' }, '← All projects')),
+    h('div', { class: 'cols' },
+      h('div', { class: 'stack' },
+        h('div', { class: 'panel pad' },
+          h('label', { for: 'd-name' }, 'Name'), name,
+          h('div', { class: 'row' }, h('span', { class: 'pill ' + p.status }, p.status),
+            p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
+            h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at))),
+          h('label', { for: 'd-tags' }, 'Tags (comma separated)'), tags,
+          h('div', { class: 'row', style: 'margin-top:10px' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing (never really finishes)')),
+          h('label', { for: 'd-date' }, 'Hoped-for date (optional, just a hope)'), date),
+        h('div', { class: 'panel pad' }, h('h2', {}, 'Stages'), stepper(p),
+          h('p', { class: 'small muted' }, 'Tap a stage to make it current. Use + to add a stage, − to remove one, ‹ › to move it.')),
+        h('div', { class: 'panel pad' }, h('label', { for: 'd-next' }, 'Next step'), next,
+          h('label', { for: 'd-notes' }, 'Notes'), notes),
+        h('div', { class: 'row' },
+          p.archived
+            ? h('button', { class: 'btn', onclick: () => act(() => api('PATCH', '/projects/' + p.id, { archived: false })) }, 'Restore')
+            : h('button', { class: 'btn', onclick: archive }, 'Archive'),
+          h('button', { class: 'btn danger', onclick: remove }, 'Delete permanently'))),
+      h('div', { class: 'stack' },
+        h('div', { class: 'panel pad' }, h('h2', {}, 'Activity log'),
+          h('form', { class: 'row', onsubmit: addLog },
+            h('input', { type: 'text', id: 'logtext', placeholder: 'What did you do?', 'aria-label': 'New log entry', style: 'flex:1;min-width:0' }),
+            h('button', { class: 'btn primary' }, 'Add')), logbox),
+        h('div', { class: 'panel pad' }, h('h2', {}, 'Links (Linkwarden)'), linkbox))));
+  refreshLog();
+  loadLinks(linkbox);
+
+  async function archive() { if (await confirmDlg(`Archive "${p.name}"? You can restore it from the Archive page.`, 'Archive')) { await act(() => api('PATCH', '/projects/' + p.id, { archived: true })); } }
+  async function remove() {
+    if (!(await confirmDlg(`Permanently delete "${p.name}", including its log? This cannot be undone.`))) return;
+    try { await api('DELETE', '/projects/' + p.id); location.hash = '#/'; } catch (e) { fail(e); }
+  }
+  async function addLog(e) {
+    e.preventDefault();
+    const input = $('#logtext');
+    if (!input.value.trim()) return;
+    try { await api('POST', `/projects/${p.id}/log`, { text: input.value }); input.value = ''; await reloadDetailKeepForm(); } catch (err) { fail(err); }
+  }
+}
+async function reloadDetailKeepForm() {
+  const fresh = await api('GET', '/projects/' + state.detail.id);
+  state.detail = fresh; refreshLog();
+}
+
+function refreshLog() {
+  const box = $('#logbox');
+  if (!box) return;
+  api('GET', `/projects/${state.detail.id}/log?limit=100`).then((r) => {
+    box.replaceChildren(...(r.log.length ? r.log.map((e) => h('div', { class: 'logitem' + (e.auto ? ' auto' : '') },
+      h('div', {}, e.text), h('div', { class: 'meta' }, `${fmt(e.ts)} · ${e.source}`))) : [h('p', { class: 'muted' }, 'No entries yet.')]));
+  }).catch(fail);
+}
+
+function stepper(p) {
+  const wrap = h('div', { class: 'stepper' });
+  const plus = (pos) => h('button', { class: 'plus', 'aria-label': 'Add a stage here', title: 'Add a stage here', onclick: async () => {
+    const name = await askText('New stage', 'Stage name');
+    if (name) act(() => api('POST', `/projects/${p.id}/stages`, { name, position: pos }));
+  } }, '+');
+  wrap.append(plus(0));
+  p.stages.forEach((s, i) => {
+    const cur = p.current_stage && s.id === p.current_stage.id;
+    wrap.append(h('div', { class: 'stage' + (cur ? ' current' : '') },
+      h('button', { class: 'stage-name', 'aria-pressed': String(!!cur), onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, s.name),
+      i > 0 ? h('button', { class: 'mini', 'aria-label': `Move ${s.name} earlier`, onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i - 1 })) }, '‹') : null,
+      i < p.stages.length - 1 ? h('button', { class: 'mini', 'aria-label': `Move ${s.name} later`, onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i + 1 })) }, '›') : null,
+      h('button', { class: 'mini', 'aria-label': `Rename ${s.name}`, onclick: async () => {
+        const name = await askText('Rename stage', 'Stage name', s.name);
+        if (name && name !== s.name) act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { name }));
+      } }, '✎'),
+      p.stages.length > 1 ? h('button', { class: 'mini', 'aria-label': `Remove ${s.name}`, onclick: async () => {
+        if (await confirmDlg(`Remove the stage "${s.name}"?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/stages/${s.id}`));
+      } }, '−') : null));
+    wrap.append(plus(i + 1));
+  });
+  return wrap;
+}
+
+/* ------------------------------------------------------- Linkwarden */
+async function loadLinks(box) {
+  const p = state.detail;
+  const linkBtn = h('button', { class: 'btn sm', onclick: chooseLinkwarden }, p.linkwarden_ref ? 'Change link' : 'Link to Linkwarden');
+  if (!p.linkwarden_ref) {
+    box.replaceChildren(h('p', { class: 'muted' }, 'Not linked to a Linkwarden collection or tag.'), linkBtn);
+    return;
+  }
+  box.replaceChildren(h('p', { class: 'small muted' }, `Linked ${p.linkwarden_ref.type}: ${p.linkwarden_ref.name}`), h('p', { class: 'muted' }, 'Loading…'));
+  try {
+    const r = await api('GET', `/projects/${p.id}/links`);
+    box.replaceChildren(
+      h('p', { class: 'small muted' }, `Linked ${r.ref.type}: ${r.ref.name}`),
+      r.links.length ? r.links.map((l) => h('div', { class: 'link' },
+        /^https?:\/\//i.test(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.name) : l.name,
+        h('div', { class: 'row' }, h('span', { class: 'small muted' }, l.tags.join(', ')),
+          h('button', { class: 'btn link sm', onclick: async () => { try { await api('POST', `/projects/${p.id}/links/${l.id}/snapshot`); toast('Linkwarden was asked to snapshot it'); } catch (e) { fail(e); } } }, 'Snapshot'))))
+        : h('p', { class: 'muted' }, 'No bookmarks there yet.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: addLink }, 'Add link'),
+        h('button', { class: 'btn sm', onclick: () => loadLinks(box) }, 'Refresh'), linkBtn));
+  } catch (e) {
+    box.replaceChildren(h('p', { class: 'small muted' }, `Linked ${p.linkwarden_ref.type}: ${p.linkwarden_ref.name}`),
+      h('div', { class: 'notice' }, 'Linkwarden unavailable: ' + e.message), h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'btn sm', onclick: () => loadLinks(box) }, 'Try again'), linkBtn));
+  }
+  async function addLink() {
+    const url = h('input', { type: 'url', required: true, placeholder: 'https://', id: 'lk-url' });
+    const title = h('input', { type: 'text', id: 'lk-name' });
+    if (!(await modal({ title: 'Add link', body: h('div', {}, h('label', { for: 'lk-url' }, 'URL'), url, h('label', { for: 'lk-name' }, 'Title (optional)'), title), ok: 'Add' }))) return;
+    try { await api('POST', `/projects/${p.id}/links`, { url: url.value, name: title.value }); await reloadDetailKeepForm(); loadLinks(box); } catch (e) { fail(e); }
+  }
+  async function chooseLinkwarden() {
+    let cols, tags;
+    try { [cols, tags] = await Promise.all([api('GET', '/linkwarden/collections'), api('GET', '/linkwarden/tags')]); } catch (e) { fail(e); return; }
+    const select = h('select', { id: 'lk-sel', 'aria-label': 'Collection or tag' },
+      h('option', { value: '' }, 'Not linked'),
+      cols.collections.map((c) => h('option', { value: `collection:${c.id}:${c.name}` }, 'Collection: ' + c.name)),
+      tags.tags.map((t) => h('option', { value: `tag:${t.id}:${t.name}` }, 'Tag: ' + t.name)));
+    if (!(await modal({ title: 'Link to Linkwarden', body: h('div', {}, h('label', { for: 'lk-sel' }, 'Collection or tag'), select) }))) return;
+    let ref = null;
+    if (select.value) { const [type, id, ...name] = select.value.split(':'); ref = { type, id: Number(id), name: name.join(':') }; }
+    try { state.detail = await api('PATCH', '/projects/' + p.id, { linkwarden_ref: ref }); drawDetail(); } catch (e) { fail(e); }
+  }
+}
+
+/* ---------------------------------------------------------- archive */
+async function showArchive() {
+  const main = $('#main');
+  let q = '';
+  const listBox = h('div', {});
+  const load = async () => {
+    try {
+      const r = await api('GET', '/projects?archived=1&limit=500' + (q ? '&q=' + encodeURIComponent(q) : ''));
+      listBox.replaceChildren(...(r.projects.length ? r.projects.map((p) => h('div', { class: 'panel pad row', style: 'margin-bottom:8px;justify-content:space-between' },
+        h('div', {}, h('a', { class: 'name', href: '#/p/' + p.id }, p.name), h('div', { class: 'small muted' }, p.tags.join(', '))),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn sm', onclick: async () => { try { await api('PATCH', '/projects/' + p.id, { archived: false }); load(); } catch (e) { fail(e); } } }, 'Restore'),
+          h('button', { class: 'btn sm danger', onclick: async () => { if (await confirmDlg(`Permanently delete "${p.name}"?`)) { try { await api('DELETE', '/projects/' + p.id); load(); } catch (e) { fail(e); } } } }, 'Delete')))) : [h('div', { class: 'empty panel' }, 'Nothing archived.')]));
+    } catch (e) { fail(e); }
+  };
+  main.replaceChildren(h('h2', {}, 'Archive'),
+    h('input', { type: 'search', placeholder: 'Search the archive', 'aria-label': 'Search the archive', style: 'margin-bottom:10px',
+      oninput: debounce((e) => { q = e.target.value.trim(); load(); }, 250) }), listBox);
+  load();
+}
+
+/* ---------------------------------------------------------- settings */
+async function showSettings() {
+  const main = $('#main');
+  let s;
+  try { s = await api('GET', '/settings'); } catch (e) { fail(e); return; }
+  const url = h('input', { type: 'text', id: 's-ollama', value: s.ollama_url });
+  const model = h('input', { type: 'text', id: 's-model', value: s.ollama_model });
+  const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
+  const tokenLine = (label, set, envName) => h('p', {}, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
+    h('span', { class: 'small muted' }, ` (set ${envName} in the Dockge stack)`));
+  main.replaceChildren(h('h2', {}, 'Settings'), h('div', { class: 'panel pad', style: 'max-width:560px' },
+    h('label', { for: 's-ollama' }, 'Ollama URL'), url,
+    h('label', { for: 's-model' }, 'Ollama model (must support tool calling)'), model,
+    h('label', { for: 's-lw' }, 'Linkwarden URL'), lw,
+    h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: async () => {
+      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+    } }, 'Save'))),
+    h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Tokens'),
+      tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
+      h('p', { class: 'small muted' }, 'Token values are never shown here or stored by the app. API documentation: ', h('a', { href: '/api/v1/openapi.json' }, '/api/v1/openapi.json'))),
+    h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Data'),
+      h('button', { class: 'btn', onclick: async () => {
+        try {
+          const data = await api('GET', '/export');
+          const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'project-tracker-export.json' });
+          document.body.append(a); a.click(); a.remove();
+        } catch (e) { fail(e); }
+      } }, 'Export everything (JSON)')));
+}
+
+/* -------------------------------------------------------------- chat */
+async function toggleChat(open, prefill) {
+  const el = $('#chat');
+  const show = open === undefined ? !el.classList.contains('open') : open;
+  el.classList.toggle('open', show);
+  if (!show) return;
+  await loadConvs();
+  if (!state.conv) await newConv();
+  drawChat();
+  if (prefill) $('#cin').value = prefill;
+}
+async function loadConvs() { try { state.convs = (await api('GET', '/chat/conversations')).conversations; } catch (e) { fail(e); } }
+async function newConv() { try { state.conv = await api('POST', '/chat/conversations'); await loadConvs(); drawChat(); } catch (e) { fail(e); } }
+async function openConv(id) { try { state.conv = await api('GET', '/chat/conversations/' + id); drawChat(); } catch (e) { fail(e); } }
+
+function drawChat() {
+  const el = $('#chat');
+  const c = state.conv;
+  const opts = state.convs.map((v) => h('option', { value: String(v.id), selected: c && v.id === c.id ? true : null }, v.title));
+  const msgs = h('div', { id: 'msgs' });
+  if (c) {
+    if (!c.messages.length && !c.proposals.length) msgs.append(h('p', { class: 'muted' },
+      'Try: "I got the jig table done on the garage project", "add a new project", or "what should I work on?"'));
+    c.messages.forEach((m) => msgs.append(h('div', { class: 'msg ' + m.role }, m.text)));
+    c.proposals.forEach((p) => msgs.append(proposalCard(p)));
+    if (state.chatBusy) msgs.append(h('div', { class: 'msg action' }, 'Thinking…'));
+  }
+  const input = h('textarea', { id: 'cin', placeholder: 'Message', 'aria-label': 'Message', rows: '1',
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } });
+  el.replaceChildren(
+    h('div', { class: 'chead' },
+      h('select', { 'aria-label': 'Conversation', onchange: (e) => openConv(Number(e.target.value)) }, opts),
+      h('button', { class: 'btn sm', onclick: newConv }, 'New'),
+      h('button', { class: 'btn sm', 'aria-label': 'Close chat', onclick: () => toggleChat(false) }, '✕')),
+    msgs,
+    h('form', { class: 'cform', onsubmit: (e) => { e.preventDefault(); send(); } }, input,
+      h('button', { class: 'btn primary', disabled: state.chatBusy ? true : null }, 'Send')));
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function proposalCard(p) {
+  const done = p.status !== 'pending';
+  const pl = p.payload;
+  const body = p.kind === 'project'
+    ? [h('h3', {}, 'Proposed project: ' + pl.name),
+      h('div', { class: 'small' }, 'Stages: ' + pl.stages.join(' → ')),
+      pl.current_stage ? h('div', { class: 'small' }, 'Starts at: ' + pl.current_stage) : null,
+      pl.tags.length ? h('div', { class: 'small' }, 'Tags: ' + pl.tags.join(', ')) : null,
+      pl.next_step ? h('div', { class: 'small' }, 'Next step: ' + pl.next_step) : null]
+    : [h('h3', {}, 'Proposed order'), h('div', { class: 'small' }, pl.names.join(' → '))];
+  return h('div', { class: 'prop' + (done ? ' done' : '') }, body,
+    done ? h('div', { class: 'small muted', style: 'margin-top:6px' }, p.status === 'confirmed' ? 'Confirmed and saved' : 'Dismissed')
+      : h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'btn sm primary', onclick: () => resolve(p, 'confirm') }, 'Confirm'),
+        h('button', { class: 'btn sm', onclick: () => resolve(p, 'dismiss') }, 'Dismiss')));
+}
+async function resolve(p, action) {
+  try {
+    await api('POST', `/chat/proposals/${p.id}/${action}`);
+    await openConv(state.conv.id);
+    if (route().name === 'list') showList();
+    toast(action === 'confirm' ? 'Saved' : 'Dismissed');
+  } catch (e) { fail(e); }
+}
+
+async function send() {
+  const input = $('#cin');
+  const text = input.value.trim();
+  if (!text || state.chatBusy) return;
+  state.conv.messages.push({ role: 'user', text });
+  state.chatBusy = true; drawChat();
+  try {
+    state.conv = await api('POST', `/chat/conversations/${state.conv.id}/messages`, { text });
+  } catch (e) {
+    if (e.data && e.data.conversation) state.conv = e.data.conversation;
+    state.conv.messages.push({ role: 'action', text: e.message });
+  }
+  state.chatBusy = false; drawChat();
+  loadConvs();
+  if (route().name === 'list') showList();
+  else if (route().name === 'detail') showDetail(route().id);
+}
+
+/* -------------------------------------------------------------- boot */
+buildShell();
+window.addEventListener('hashchange', render);
+render();

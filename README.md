@@ -1,0 +1,64 @@
+# Project Tracker
+
+A small self-hosted app that keeps an easily updated list of everything you are working on and which stage each project is at. One Docker container (Flask + SQLite), a web app for desktop and phone, a token-protected REST API for outside agents, a built-in chat backed by your own Ollama, and Linkwarden integration.
+
+The full requirements are in [SPEC.md](SPEC.md).
+
+## What it does
+
+- **Table on desktop, cards on phone**, with filter chips, search and your own manual order (drag rows, or use the up/down buttons).
+- **Per-project stages.** Tap a stage to make it current (forwards or backwards). `+` inserts a stage, `-` removes one, and you can rename or move them. New projects start with Idea, Planning, In Progress, Blocked/Waiting, Done.
+- **Notes**: a next step, a notes box, and an append-only dated activity log.
+- **Ongoing** flag, **archive**, optional soft **hoped-for date** (never shown as due or overdue).
+- **Chat** (Chat button): talk to your Ollama model. It can add log entries ("I got the jig table done today"), change stages, edit notes, suggest tags, and help you decide what to work on. New projects and re-orderings are only proposed; nothing is saved until you press Confirm. The chat cannot delete anything.
+- **Linkwarden**: link a project to a Linkwarden collection or tag, see its bookmarks live, add a link, ask Linkwarden to snapshot one. The tracker never deletes anything in Linkwarden.
+- **REST API** at `/api/v1` (OpenAPI summary at `/api/v1/openapi.json`) for Home Assistant or other agents. It cannot delete projects, log entries or notes.
+
+## Install with Dockge on Unraid
+
+1. Put this repository in a Dockge stack folder, for example `/opt/stacks/project-tracker` (clone it there so `build: .` works).
+2. In Dockge, open the stack and set the values from `.env.example` in its `.env`:
+   - `API_TOKEN` and `LINKWARDEN_TOKEN` (tokens live **only** here; the app never stores or shows them),
+   - `LINKWARDEN_URL`, `OLLAMA_URL`, `OLLAMA_MODEL` (starting values; the URLs and model can be changed later in Settings),
+   - `APPDATA_PATH` if you do not want `/mnt/user/appdata/project-tracker`.
+3. Deploy. Open `http://<server>:8080` on your LAN, or over Tailscale.
+4. Open **Settings** to check that both tokens show as "set".
+
+Do not port-forward this app or put it behind a public reverse proxy. The web app has no login on purpose; it relies on being reachable only from your LAN and Tailscale.
+
+### Linkwarden token
+
+In Linkwarden create an API access token (Settings, Access Tokens) and put it in `LINKWARDEN_TOKEN`. To link a project, open it and use "Link to Linkwarden".
+
+### Ollama
+
+The chat needs a model that supports **tool calling**. Set `OLLAMA_URL` to the machine running Ollama (it must be reachable from the container) and `OLLAMA_MODEL` to the model name.
+
+## Backups
+
+All data is the single SQLite file `tracker.db` in your appdata folder. Stop the container and copy the file (and `tracker.db-wal`/`tracker.db-shm` if they exist). Settings has an "Export everything (JSON)" button too.
+
+## Using the API
+
+```bash
+curl -H "Authorization: Bearer $API_TOKEN" http://server:8080/api/v1/projects
+curl -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "Finished the jig table"}' http://server:8080/api/v1/projects/1/log
+```
+
+Main endpoints: `GET/POST /projects`, `GET/PATCH /projects/{id}`, `PUT/POST /projects/{id}/stages`, `PATCH/DELETE /projects/{id}/stages/{stage_id}`, `POST /projects/{id}/current-stage`, `GET/POST /projects/{id}/log`, `POST /projects/reorder`, `GET /tags`, and the Linkwarden links routes. If `API_TOKEN` is empty the API rejects every request.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+DATA_DIR=./data python -m flask --app wsgi run --port 8080   # or: gunicorn wsgi:application
+python -m pytest
+```
+
+## Notes on this first version
+
+- It uses Flask (the spec allows Flask or FastAPI). The OpenAPI document is a hand-written summary.
+- Chat replies arrive when the model finishes (they are not streamed word by word yet).
+- The Linkwarden calls follow its public API documentation and have only been tested against a mock. Check them against your Linkwarden version (list collections/tags/links, create link, snapshot) before relying on them.
+- The Docker image and compose file have not been built or run yet.

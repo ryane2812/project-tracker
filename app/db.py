@@ -1,0 +1,118 @@
+"""SQLite connection handling and schema migrations."""
+import sqlite3
+
+from flask import current_app, g
+
+MIGRATIONS = [
+    """
+    CREATE TABLE projects(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      next_step TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      ongoing INTEGER NOT NULL DEFAULT 0,
+      hoped_for_date TEXT,
+      sort_order REAL NOT NULL DEFAULT 0,
+      linkwarden_type TEXT,
+      linkwarden_id INTEGER,
+      linkwarden_name TEXT,
+      current_stage_id INTEGER,
+      archived INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_activity_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX idx_projects_name_active ON projects(lower(name)) WHERE archived=0;
+    CREATE TABLE stages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL
+    );
+    CREATE INDEX idx_stages_project ON stages(project_id, position);
+    CREATE TABLE tags(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      key TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE project_tags(
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      PRIMARY KEY(project_id, tag_id)
+    );
+    CREATE TABLE log(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      ts TEXT NOT NULL,
+      text TEXT NOT NULL,
+      source TEXT NOT NULL,
+      auto INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_log_project ON log(project_id, id);
+    CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE conversations(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      tool_calls TEXT,
+      tool_name TEXT,
+      display TEXT,
+      ts TEXT NOT NULL
+    );
+    CREATE INDEX idx_messages_conv ON messages(conversation_id, id);
+    CREATE TABLE proposals(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      result TEXT,
+      created_at TEXT NOT NULL
+    );
+    """,
+]
+
+
+def connect(path):
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
+
+def migrate(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL)")
+    row = conn.execute("SELECT version FROM schema_version").fetchone()
+    if row is None:
+        conn.execute("INSERT INTO schema_version VALUES (0)")
+        current = 0
+    else:
+        current = row[0]
+    conn.commit()
+    for number, sql in enumerate(MIGRATIONS[current:], start=current + 1):
+        conn.executescript(sql)
+        conn.execute("UPDATE schema_version SET version=?", (number,))
+        conn.commit()
+
+
+def get_db():
+    if "db" not in g:
+        g.db = connect(current_app.config["DB_PATH"])
+    return g.db
+
+
+def close_db(_exc=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
