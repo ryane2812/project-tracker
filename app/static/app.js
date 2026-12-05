@@ -492,6 +492,7 @@ async function showSettings() {
   try { s = await api('GET', '/settings'); } catch (e) { fail(e); return; }
   const url = h('input', { type: 'text', id: 's-ollama', value: s.ollama_url });
   const model = h('input', { type: 'text', id: 's-model', value: s.ollama_model });
+  const think = h('input', { type: 'checkbox', id: 's-think', checked: s.ollama_think !== 'false' ? true : null });
   const vision = h('input', { type: 'text', id: 's-vision', value: s.ollama_vision_model || '', placeholder: 'Leave empty to use the model above' });
   const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
   const tokenLine = (label, set, envName) => h('p', {}, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
@@ -499,10 +500,11 @@ async function showSettings() {
   main.replaceChildren(h('h2', {}, 'Settings'), h('div', { class: 'panel pad', style: 'max-width:560px' },
     h('label', { for: 's-ollama' }, 'Ollama URL'), url,
     h('label', { for: 's-model' }, 'Ollama model (must support tool calling)'), model,
+    h('div', { class: 'row', style: 'margin-top:10px' }, think, h('label', { for: 's-think', style: 'margin:0;font-weight:400' }, 'Show the model\'s thinking in the chat (slower on small models; turn off for faster replies)')),
     h('label', { for: 's-vision' }, 'Vision model (reads photos of notes; must be able to see images)'), vision,
     h('label', { for: 's-lw' }, 'Linkwarden URL'), lw,
     h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: async () => {
-      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
     } }, 'Save'))),
     h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Tokens'),
       tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
@@ -563,7 +565,10 @@ function drawChat() {
   if (c) {
     if (!c.messages.length && !c.proposals.length) msgs.append(h('p', { class: 'muted' },
       'Try: "I got the jig table done on the garage project", "add a new project", "what should I work on?", or tap 📷 to add a photo of handwritten notes.'));
-    c.messages.forEach((m) => msgs.append(h('div', { class: 'msg ' + m.role }, m.text)));
+    c.messages.forEach((m) => {
+      if (m.thinking) msgs.append(h('details', { class: 'think', open: true }, h('summary', {}, '💭 Thinking'), h('div', {}, m.thinking)));
+      if ((m.text || '').trim()) msgs.append(h('div', { class: 'msg ' + m.role }, m.text));
+    });
     c.proposals.forEach((p) => msgs.append(proposalCard(p)));
     if (state.chatBusy) msgs.append(h('div', { class: 'msg action' }, 'Thinking…'));
   }

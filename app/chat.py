@@ -6,6 +6,7 @@ server (not just the model) enforces that.
 """
 import base64
 import json
+import re
 import logging
 from datetime import date
 
@@ -404,9 +405,12 @@ def get_conversation(db, cid):
     if conv is None:
         raise service.NotFound("Conversation not found")
     messages = []
-    for r in db.execute("SELECT id, role, content, display, ts FROM messages WHERE conversation_id=? ORDER BY id", (cid,)):
-        if r["role"] in ("user", "assistant") and r["content"].strip():
-            messages.append({"id": r["id"], "role": r["role"], "text": r["content"], "ts": r["ts"]})
+    for r in db.execute("SELECT id, role, content, display, ts, thinking FROM messages WHERE conversation_id=? ORDER BY id", (cid,)):
+        if r["role"] in ("user", "assistant") and (r["content"].strip() or r["thinking"]):
+            m = {"id": r["id"], "role": r["role"], "text": r["content"], "ts": r["ts"]}
+            if r["thinking"]:
+                m["thinking"] = r["thinking"]
+            messages.append(m)
         elif r["role"] == "tool" and r["display"]:
             messages.append({"id": r["id"], "role": "action", "text": r["display"], "ts": r["ts"]})
     proposals = []
@@ -415,10 +419,10 @@ def get_conversation(db, cid):
     return {"id": conv["id"], "title": conv["title"], "messages": messages, "proposals": proposals}
 
 
-def _store(db, cid, role, content="", tool_calls=None, tool_name=None, display=None):
+def _store(db, cid, role, content="", tool_calls=None, tool_name=None, display=None, thinking=None):
     db.execute(
-        "INSERT INTO messages(conversation_id, role, content, tool_calls, tool_name, display, ts) VALUES (?,?,?,?,?,?,?)",
-        (cid, role, content or "", json.dumps(tool_calls) if tool_calls else None, tool_name, display, service.now()),
+        "INSERT INTO messages(conversation_id, role, content, tool_calls, tool_name, display, ts, thinking) VALUES (?,?,?,?,?,?,?,?)",
+        (cid, role, content or "", json.dumps(tool_calls) if tool_calls else None, tool_name, display, service.now(), thinking or None),
     )
     db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (service.now(), cid))
     db.commit()
@@ -443,6 +447,27 @@ def _history(db, cid):
     return out
 
 
+def _error_text(resp):
+    try:
+        return str(resp.json().get("error", "")).lower()
+    except ValueError:
+        return ""
+
+
+_THINK_TAGS = re.compile(r"<think>(.*?)</think>", re.S)
+
+
+def _split_thinking(msg):
+    """Return (content, thinking), also handling models that put <think> tags in the text."""
+    content = msg.get("content") or ""
+    thinking = (msg.get("thinking") or "").strip()
+    found = _THINK_TAGS.findall(content)
+    if found:
+        content = _THINK_TAGS.sub("", content)
+        thinking = (thinking + "\n" + "\n".join(f.strip() for f in found)).strip()
+    return content.strip(), thinking
+
+
 def _ollama(settings, messages):
     url = settings["ollama_url"].rstrip("/") + "/api/chat"
     body = {
@@ -450,9 +475,13 @@ def _ollama(settings, messages):
         "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())}] + messages,
         "tools": TOOLS,
         "stream": False,
+        "think": settings.get("ollama_think", "true") != "false",
     }
     try:
         resp = requests.post(url, json=body, timeout=300)
+        if resp.status_code == 400 and body["think"] and "think" in _error_text(resp):
+            body.pop("think")  # this model has no thinking mode
+            resp = requests.post(url, json=body, timeout=300)
     except requests.RequestException as exc:
         raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
     if resp.status_code == 404:
@@ -506,9 +535,12 @@ def _clean_images(raw):
 def _transcribe(settings, images):
     model = settings.get("ollama_vision_model") or settings["ollama_model"]
     url = settings["ollama_url"].rstrip("/") + "/api/chat"
-    body = {"model": model, "messages": [{"role": "user", "content": VISION_PROMPT, "images": images}], "stream": False}
+    body = {"model": model, "messages": [{"role": "user", "content": VISION_PROMPT, "images": images}], "stream": False, "think": False}
     try:
         resp = requests.post(url, json=body, timeout=300)
+        if resp.status_code == 400 and "think" in _error_text(resp):
+            body.pop("think")
+            resp = requests.post(url, json=body, timeout=300)
     except requests.RequestException as exc:
         raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
     if resp.status_code == 404:
@@ -523,7 +555,7 @@ def _transcribe(settings, images):
             raise ChatError(f'The model "{model}" cannot read pictures. Set a vision model in Settings (one that can see images).')
         raise ChatError(f"Ollama returned an error reading the picture (HTTP {resp.status_code}). {detail}".strip())
     try:
-        text = (resp.json()["message"].get("content") or "").strip()
+        text = _split_thinking(resp.json()["message"])[0]
     except (ValueError, KeyError):
         raise ChatError("Ollama sent a reply the app could not read")
     if not text:
@@ -548,7 +580,8 @@ def send_message(db, cid, text, images=None):
     for _ in range(MAX_ROUNDS):
         msg = _ollama(settings, _history(db, cid))
         calls = msg.get("tool_calls") or []
-        _store(db, cid, "assistant", msg.get("content") or "", calls)
+        content, thinking = _split_thinking(msg)
+        _store(db, cid, "assistant", content, calls, thinking=thinking)
         if not calls:
             break
         for call in calls:

@@ -127,3 +127,6 @@ dialog{background:var(--card);color:var(--ink)}
 .bubble textarea::placeholder{color:var(--muted)}
 .photos{padding:0 10px 10px;display:flex;gap:6px;flex-wrap:wrap}
 .cform .btn:not(.primary){min-width:44px;padding:0 10px}
+.think{align-self:flex-start;max-width:92%;border:1px dashed var(--line2);border-radius:12px;padding:6px 10px;color:var(--muted);font-size:13px}
+.think summary{cursor:pointer;font-weight:600}
+.think div{white-space:pre-wrap;word-wrap:break-word;margin-top:6px}

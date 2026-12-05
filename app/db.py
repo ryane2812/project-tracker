@@ -88,6 +88,9 @@ MIGRATIONS = [
     );
     CREATE INDEX idx_stage_tasks ON stage_tasks(stage_id, position);
     """,
+    """
+    ALTER TABLE messages ADD COLUMN thinking TEXT;
+    """,
 ]
 
 

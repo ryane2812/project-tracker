@@ -271,3 +271,44 @@ def test_model_without_vision_gets_a_clear_message(ui, monkeypatch):
     monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": "this model does not support images"}, 400))
     r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG]})
     assert r.status_code == 502 and "vision model" in r.get_json()["message"]
+
+
+# ------------------------------------------------------------------ thinking
+
+def test_thinking_is_shown_and_kept_out_of_the_reply(ui, monkeypatch):
+    cid = new_conv(ui)
+    seen = script_ollama(monkeypatch, [{"role": "assistant", "content": "Done.", "thinking": "The owner wants X, so I will say done."}])
+    conv = talk(ui, cid, "hello").get_json()
+    assert seen[0]["think"] is True
+    think = next(m for m in conv["messages"] if m.get("thinking"))
+    assert "I will say done" in think["thinking"] and think["text"] == "Done."
+
+
+def test_think_tags_in_text_are_moved_to_thinking(ui, monkeypatch):
+    cid = new_conv(ui)
+    script_ollama(monkeypatch, [say("<think>hmm, plan it</think>All set.")])
+    m = talk(ui, cid, "hi").get_json()["messages"][-1]
+    assert m["text"] == "All set." and m["thinking"] == "hmm, plan it"
+
+
+def test_model_without_thinking_is_retried_plainly(ui, monkeypatch):
+    cid = new_conv(ui)
+    bodies = []
+
+    def fake_post(url, json=None, timeout=None):
+        bodies.append(dict(json))
+        if "think" in json:
+            return FakeResp({"error": '"x" does not support thinking'}, 400)
+        return FakeResp({"message": {"role": "assistant", "content": "ok"}})
+
+    monkeypatch.setattr(chat.requests, "post", fake_post)
+    assert talk(ui, cid, "hi").status_code == 200
+    assert len(bodies) == 2 and "think" not in bodies[1]
+
+
+def test_thinking_can_be_turned_off_in_settings(ui, monkeypatch):
+    ui.open_ui("PUT", "/settings", json={"ollama_think": False})
+    cid = new_conv(ui)
+    seen = script_ollama(monkeypatch, [say("ok")])
+    talk(ui, cid, "hi")
+    assert seen[0]["think"] is False

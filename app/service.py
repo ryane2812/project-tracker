@@ -778,7 +778,7 @@ def find_project(db, ref, include_archived=False):
 
 # ------------------------------------------------------------- settings/export
 
-SETTING_KEYS = ("ollama_url", "ollama_model", "ollama_vision_model", "linkwarden_url")
+SETTING_KEYS = ("ollama_url", "ollama_model", "ollama_vision_model", "ollama_think", "linkwarden_url")
 
 
 def get_settings(db):
@@ -787,6 +787,7 @@ def get_settings(db):
         "ollama_url": os.environ.get("OLLAMA_URL", "http://localhost:11434"),
         "ollama_model": os.environ.get("OLLAMA_MODEL", "llama3.1"),
         "ollama_vision_model": os.environ.get("OLLAMA_VISION_MODEL", ""),
+        "ollama_think": os.environ.get("OLLAMA_THINK", "true"),
         "linkwarden_url": os.environ.get("LINKWARDEN_URL", ""),
     }
     return {k: stored.get(k, defaults[k]) for k in SETTING_KEYS}
@@ -798,6 +799,8 @@ def set_settings(db, data):
     for key in SETTING_KEYS:
         if key not in data:
             continue
+        if key == "ollama_think":
+            data[key] = "true" if data[key] in (True, "true", "1", 1) else "false"
         value = _text(data[key], key, 500).strip()
         if key.endswith("_url") and value and not re.match(r"^https?://", value):
             raise Invalid(f"{key} must start with http:// or https://")
