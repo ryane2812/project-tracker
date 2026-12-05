@@ -595,6 +595,8 @@ function drawChat() {
       h('input', { type: 'file', id: 'cfile', accept: 'image/*', multiple: true, hidden: true,
         onchange: (e) => { state.photos = [...(state.photos || []), ...e.target.files].slice(0, 3); e.target.value = ''; drawChat(); $('#cin').focus(); } }),
       h('button', { type: 'button', class: 'btn', 'aria-label': 'Attach a photo of notes', title: 'Attach a photo of notes', onclick: () => $('#cfile').click() }, '📷'),
+      h('button', { type: 'button', id: 'cmic', class: 'btn' + (voice.on ? ' listening' : ''), 'aria-label': 'Speak your message', 'aria-pressed': String(voice.on),
+        title: 'Speak your message', onclick: toggleMic }, '🎤'),
       input,
       h('button', { class: 'btn primary', disabled: state.chatBusy ? true : null }, 'Send')),
     (state.photos || []).length ? h('div', { class: 'photos' }, state.photos.map((f, i) => h('span', { class: 'tag' }, '📷 ' + f.name + ' ',
@@ -647,6 +649,38 @@ async function resolve(p, action, open) {
   } catch (e) { fail(e); }
 }
 
+/* Speech to text: the browser's built-in recognition (needs a secure page: https or localhost). */
+const voice = { on: false, rec: null, base: '' };
+function toggleMic() {
+  if (voice.on) { voice.rec && voice.rec.stop(); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!window.isSecureContext || !SR) {
+    toast(!window.isSecureContext
+      ? 'The mic only works on a secure (https) page. Open the app through https, for example with Tailscale Serve, or use your keyboard\'s mic button.'
+      : 'This browser has no speech recognition. Try Chrome, Edge or Safari, or your keyboard\'s mic button.');
+    return;
+  }
+  const rec = new SR();
+  rec.lang = navigator.language || 'en-US';
+  rec.continuous = true;
+  rec.interimResults = true;
+  voice.base = $('#cin').value ? $('#cin').value.replace(/\s*$/, ' ') : '';
+  rec.onresult = (e) => {
+    let text = '';
+    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+    const box = $('#cin');
+    if (box) { box.value = voice.base + text; box.scrollTop = box.scrollHeight; }
+  };
+  rec.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The browser blocked the microphone. Allow it for this site.');
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Speech recognition stopped: ' + e.error);
+  };
+  rec.onend = () => { voice.on = false; voice.rec = null; const b = $('#cmic'); if (b) { b.classList.remove('listening'); b.setAttribute('aria-pressed', 'false'); } };
+  try { rec.start(); } catch (_) { return; }
+  voice.rec = rec; voice.on = true;
+  const b = $('#cmic'); if (b) { b.classList.add('listening'); b.setAttribute('aria-pressed', 'true'); }
+}
+
 async function toJpeg(file) {
   // Shrink phone photos so the upload stays small and the model reads them quicker.
   const bmp = await createImageBitmap(file);
@@ -662,6 +696,7 @@ async function send() {
   const text = input.value.trim();
   const photos = state.photos || [];
   if ((!text && !photos.length) || state.chatBusy) return;
+  if (voice.rec) voice.rec.stop();
   state.conv.messages.push({ role: 'user', text: (photos.length ? `📷 ${photos.length} photo${photos.length > 1 ? 's' : ''} of notes\n` : '') + text });
   state.chatBusy = true; drawChat();
   try {

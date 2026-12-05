@@ -131,3 +131,6 @@ dialog{background:var(--card);color:var(--ink)}
 .think summary{cursor:pointer;font-weight:600}
 .think div{white-space:pre-wrap;word-wrap:break-word;margin-top:6px}
 @media (min-width:1000px){body.chat-open .wrap{margin-right:440px}}
+.btn.listening{background:var(--danger);border-color:var(--danger);color:#fff;animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.6}}
+@media (prefers-reduced-motion:reduce){.btn.listening{animation:none}}
