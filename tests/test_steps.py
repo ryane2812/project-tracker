@@ -81,3 +81,27 @@ def test_chat_step_tools(app):
         got = service.get_project(db, p["id"])
         build = got["stages"][1]
         assert build["notes"] == "first\nsecond" and build["tasks"][0]["done"] is True
+
+
+def test_import_can_overwrite_existing(ui):
+    first = {"projects": [{"name": "Bike", "next_step": "old", "stages": ["A", "B"], "current_stage": "A"}]}
+    pid = ui.open_ui("POST", "/import", json=first).get_json()["created"][0]["id"]
+    ui.open_ui("POST", f"/projects/{pid}/log", json={"text": "kept entry"})
+    second = {"projects": [{"name": "bike", "next_step": "new", "current_stage": "Two", "stages": [
+        {"name": "One", "notes": "n1", "tasks": ["t1"]}, {"name": "Two", "tasks": [{"text": "t2", "done": True}]}]}]}
+    # without the flag: skipped, nothing changes
+    r = ui.open_ui("POST", "/import", json=second).get_json()
+    assert r["skipped"] and not r["updated"]
+    assert ui.open_ui("GET", f"/projects/{pid}").get_json()["next_step"] == "old"
+    r = ui.open_ui("POST", "/import?overwrite=1", json=second).get_json()
+    assert r["updated"][0]["id"] == pid and not r["created"]
+    got = ui.open_ui("GET", f"/projects/{pid}").get_json()
+    assert got["next_step"] == "new" and got["current_stage"]["name"] == "Two"
+    assert [s["name"] for s in got["stages"]] == ["One", "Two"]
+    assert got["stages"][0]["notes"] == "n1" and got["stages"][1]["tasks"][0]["done"] is True
+    texts = [e["text"] for e in got["log"]]
+    assert "kept entry" in texts and "Replaced from an imported file" in texts
+    # running it again must not duplicate tasks
+    ui.open_ui("POST", "/import?overwrite=1", json=second)
+    got = ui.open_ui("GET", f"/projects/{pid}").get_json()
+    assert len(got["stages"][0]["tasks"]) == 1

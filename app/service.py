@@ -831,7 +831,21 @@ def _stage_name(value):
     return value
 
 
-def _import_stage_details(db, project, raw_stages):
+def _overwrite_project(db, pid, item, payload):
+    """Make an existing project match the file (steps, notes and tasks are replaced; the log is kept)."""
+    fields = {k: payload[k] for k in ("name", "tags", "next_step", "notes", "ongoing", "hoped_for_date") if k in payload}
+    update_project(db, pid, fields, "web")
+    if payload.get("stages"):
+        replace_stages(db, pid, payload["stages"], payload.get("current_stage"), "web")
+        _import_stage_details(db, get_project(db, pid), item.get("stages") or [], replace=True)
+    elif payload.get("current_stage"):
+        set_current_stage(db, pid, payload["current_stage"], "web")
+    _add_log(db, pid, "Replaced from an imported file", "import", True)
+    db.commit()
+    return {"id": pid, "name": payload["name"].strip()}
+
+
+def _import_stage_details(db, project, raw_stages, replace=False):
     by_name = {s["name"].lower(): s["id"] for s in project["stages"]}
     for raw in raw_stages:
         if not isinstance(raw, dict):
@@ -840,8 +854,10 @@ def _import_stage_details(db, project, raw_stages):
         if sid is None:
             continue
         notes = raw.get("notes")
-        if isinstance(notes, str) and notes.strip():
+        if isinstance(notes, str) and (notes.strip() or replace):
             db.execute("UPDATE stages SET notes=? WHERE id=?", (notes[:MAX_TEXT], sid))
+        if replace:
+            db.execute("DELETE FROM stage_tasks WHERE stage_id=?", (sid,))
         tasks = raw.get("tasks") if isinstance(raw.get("tasks"), list) else []
         for i, t in enumerate(tasks[:MAX_TASKS]):
             text = t.get("text") if isinstance(t, dict) else t
@@ -850,7 +866,7 @@ def _import_stage_details(db, project, raw_stages):
                 db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,?,?)", (sid, text.strip()[:500], int(done), i))
 
 
-def import_projects(db, data):
+def import_projects(db, data, overwrite=False):
     """Add projects from a JSON file (the export format, or a plain list).
 
     Existing projects are never changed or removed: a project whose name is
@@ -862,7 +878,7 @@ def import_projects(db, data):
         raise Invalid('The file must contain a "projects" list')
     if len(items) > 500:
         raise Invalid("A file can hold at most 500 projects")
-    created, skipped = [], []
+    created, skipped, updated = [], [], []
     for item in reversed(items):
         label = item.get("name") if isinstance(item, dict) else None
         try:
@@ -876,6 +892,14 @@ def import_projects(db, data):
             current = _stage_name(item.get("current_stage"))
             if current:
                 payload["current_stage"] = current
+            existing = None
+            if overwrite and isinstance(payload.get("name"), str):
+                existing = db.execute(
+                    "SELECT id FROM projects WHERE archived=0 AND lower(name)=lower(?)", (payload["name"].strip(),)
+                ).fetchone()
+            if existing is not None:
+                updated.append(_overwrite_project(db, existing["id"], item, payload))
+                continue
             project = create_project(db, payload, "web")
             _import_stage_details(db, project, item.get("stages") or [])
             for entry in reversed(item.get("log") or []):
@@ -895,4 +919,5 @@ def import_projects(db, data):
             skipped.append({"name": label if isinstance(label, str) else "(unnamed)", "reason": exc.message})
     created.reverse()
     skipped.reverse()
-    return {"created": created, "skipped": skipped}
+    updated.reverse()
+    return {"created": created, "updated": updated, "skipped": skipped}

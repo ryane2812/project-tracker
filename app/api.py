@@ -209,7 +209,7 @@ def make_blueprint(name, source, is_api):
         data = request.get_json(silent=True)
         if not isinstance(data, (dict, list)):
             raise service.Invalid("The file is not valid JSON")
-        return jsonify(service.import_projects(db(), data))
+        return jsonify(service.import_projects(db(), data, overwrite=request.args.get('overwrite') in ('1', 'true', 'yes')))
 
     @bp.get("/chat/conversations")
     def conversations():

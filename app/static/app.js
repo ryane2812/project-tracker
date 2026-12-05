@@ -96,6 +96,7 @@ function buildShell() {
         h('nav', {},
           h('button', { class: 'btn primary', onclick: newProject }, '+ New project'),
           h('button', { class: 'btn', onclick: () => toggleChat(true) }, 'Chat'),
+          h('button', { class: 'btn', 'aria-label': 'Switch between dark and light theme', title: 'Dark / light', onclick: () => window.toggleTheme() }, 'Theme'),
           h('a', { class: 'btn', href: '#/archive', style: 'display:inline-flex;align-items:center;text-decoration:none;color:inherit' }, 'Archive'),
           h('a', { class: 'btn', href: '#/settings', style: 'display:inline-flex;align-items:center;text-decoration:none;color:inherit' }, 'Settings'))),
       h('main', { id: 'main' })),
@@ -347,7 +348,7 @@ function stepColor(i, n) {
   const k = Math.min(Math.floor(t), STOPS.length - 2), f = t - k;
   const hue = STOPS[k][0] + (STOPS[k + 1][0] - STOPS[k][0]) * f;
   const sat = STOPS[k][1] + (STOPS[k + 1][1] - STOPS[k][1]) * f;
-  return `--c:hsl(${hue.toFixed(0)} ${sat.toFixed(0)}% 48%);--ct:hsl(${hue.toFixed(0)} ${Math.min(sat + 10, 90).toFixed(0)}% 30%)`;
+  return `--c:hsl(${hue.toFixed(0)} ${sat.toFixed(0)}% 48%);--ct:hsl(${hue.toFixed(0)} ${Math.min(sat + 10, 90).toFixed(0)}% var(--ctl))`;
 }
 
 function stepList(p) {
@@ -512,8 +513,10 @@ async function showSettings() {
           document.body.append(a); a.click(); a.remove();
         } catch (e) { fail(e); }
       } }, 'Export everything (JSON)'),
-      h('p', { class: 'small muted' }, 'Import adds projects from a JSON file (your export, or a list of projects). Existing projects are never changed; a project whose name is already in use is skipped.'),
+      h('p', { class: 'small muted' }, 'Import adds projects from a JSON file (your export, or a list of projects). A project whose name is already in use is skipped, unless you tick the box below.'),
       h('input', { type: 'file', accept: 'application/json,.json', id: 's-import', 'aria-label': 'Choose a JSON file to import' }),
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('input', { type: 'checkbox', id: 's-overwrite' }),
+        h('label', { for: 's-overwrite', style: 'margin:0;font-weight:400' }, 'Replace projects that already exist (their steps, notes and tasks come from the file; the activity log is kept)')),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))));
 }
 
@@ -523,8 +526,11 @@ async function importFile() {
   let data;
   try { data = JSON.parse(await file.text()); } catch (_) { toast('That file is not valid JSON'); return; }
   try {
-    const r = await api('POST', '/import', data);
+    const overwrite = $('#s-overwrite').checked;
+    if (overwrite && !(await confirmDlg('Replace the steps, notes and tasks of any project in the file that already exists? Ticked tasks and step notes you added are overwritten.', 'Replace'))) return;
+    const r = await api('POST', '/import' + (overwrite ? '?overwrite=1' : ''), data);
     const body = h('div', {}, h('p', {}, `Added ${r.created.length} project${r.created.length === 1 ? '' : 's'}.`),
+      r.updated && r.updated.length ? h('p', {}, `Replaced ${r.updated.length}: ${r.updated.map((u) => u.name).join(', ')}.`) : null,
       r.skipped.length ? h('div', {}, h('p', {}, `Skipped ${r.skipped.length}:`),
         h('ul', {}, r.skipped.map((s) => h('li', {}, `${s.name}: ${s.reason}`)))) : null);
     await modal({ title: 'Import finished', body, ok: 'OK' });
