@@ -87,26 +87,36 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .tagrow{display:flex;gap:6px;flex-wrap:wrap}
 .tag{font-size:12px;background:#F0EEE8;border-radius:10px;padding:2px 8px}
 
-.steps{display:flex;flex-direction:column;gap:6px}
-.step{border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
-.step.current{border-color:var(--accent);background:var(--accent-bg)}
-.step.done .step-name{color:var(--muted)}
-.step-head{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 6px}
-.step-mark{flex:none;width:36px;height:36px;border-radius:50%;border:2px solid #A9A69B;background:#fff;cursor:pointer;font-weight:700;color:var(--muted);padding:0}
-.step.done .step-mark{background:var(--accent-soft);border-color:var(--accent-soft);color:#0B5A53}
-.step.current .step-mark{background:var(--accent);border-color:var(--accent);color:#fff}
-.step-title{flex:1;min-width:0;min-height:44px;display:flex;align-items:center;gap:10px;border:0;background:transparent;cursor:pointer;text-align:left;padding:0}
-.step-name{font-weight:600;flex:1;min-width:0}
-.step.current .step-name{color:#0B5A53}
-.step-body{padding:6px 12px 12px 50px;display:flex;flex-direction:column;gap:10px}
-.step-notes{min-height:90px}
-.tasks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
-.tasks li{display:flex;align-items:center;gap:8px;min-height:40px}
-.tasks li label{flex:1;min-width:0;margin:0;word-wrap:break-word}
+.strip{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.strip-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.strip input{margin:0}
+.strip .f-name{flex:2 1 200px;font-weight:700;font-size:17px}
+.strip .f-tags{flex:2 1 180px}
+.strip .f-date{flex:0 0 150px}
+.row.nowrap{flex-wrap:nowrap}
+label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
+.timeline{display:flex;align-items:stretch;overflow-x:auto;scroll-snap-type:x proximity;padding:6px 4px 14px;margin:0 -4px}
+.stepcard{flex:none;width:270px;display:flex;flex-direction:column;gap:0;scroll-snap-align:start}
+.stepbox{flex:1;background:#fff;border:2px solid var(--c);border-radius:22px;padding:14px 14px 10px;box-shadow:4px 5px 0 #ECEAE3;display:flex;flex-direction:column;gap:6px}
+.stepcard.current .stepbox{box-shadow:4px 5px 0 var(--c)}
+.stepcard.done .stepbox{background:#FBFBF9}
+.step-label{text-align:center;font-weight:800;font-size:20px;letter-spacing:.02em;color:var(--ct)}
+.step-title2{text-align:center;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);word-wrap:break-word}
+.step-state{text-align:center;font-size:13px;color:var(--ct);font-weight:600;min-height:22px}
+.linklike{border:0;background:transparent;color:var(--ct);text-decoration:underline;cursor:pointer;font-size:13px;padding:4px 6px;min-height:32px}
+.addtask input{width:100%;margin:0}
+.step-tools{display:flex;gap:2px;justify-content:center;flex-wrap:wrap;margin-top:auto;padding-top:6px}
+.bubble{position:relative;margin-top:16px;background:color-mix(in srgb,var(--c) 22%,#fff);border:2px solid var(--c);border-radius:18px;padding:6px}
+.bubble::before{content:"";position:absolute;top:-10px;left:50%;margin-left:-9px;border:9px solid transparent;border-top:0;border-bottom-color:var(--c)}
+.bubble textarea{background:transparent;border:0;min-height:64px;resize:vertical;width:100%;margin:0}
+.connector{flex:none;width:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding-top:0;align-self:stretch}
+.connector .arrow{color:var(--c);font-size:22px;line-height:1}
+.plusdot{width:30px;height:30px;border-radius:50%;border:1px dashed #A9A69B;background:#fff;color:var(--muted);cursor:pointer;padding:0;font-size:16px}
+.plusdot:hover,.plusdot:focus{border-color:var(--accent);color:var(--accent)}
+.tasks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:0}
+.tasks li{display:flex;align-items:flex-start;gap:6px;min-height:36px;padding-top:6px}
+.tasks li label{flex:1;min-width:0;margin:0;font-weight:400;word-wrap:break-word;font-size:14px;padding-top:2px}
 .tasks li.done label{text-decoration:line-through;color:var(--muted)}
-.tasks input[type=checkbox]{width:22px;height:22px;flex:none}
-.mini.plain{border-left:0;min-height:36px}
-.step-body form input[type=text]{flex:1;min-width:0}
-.addstep{align-self:flex-start;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:13px;min-height:28px;padding:0 6px;opacity:.55}
-.addstep:hover,.addstep:focus{opacity:1;color:var(--accent)}
-@media (max-width:600px){.step-body{padding-left:12px}}
+.tasks input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--c);margin:2px 0 0}
+.mini.plain{border-left:0;min-height:32px;min-width:28px}
+@media (max-width:600px){.stepcard{width:84vw}.strip .f-date{flex:1 1 150px}}

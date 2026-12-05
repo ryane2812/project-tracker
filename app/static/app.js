@@ -266,36 +266,36 @@ async function saveFields(fields) {
 function drawDetail() {
   const p = state.detail;
   const main = $('#main');
-  const name = h('input', { type: 'text', value: p.name, id: 'd-name', maxlength: 200,
+  const name = h('input', { type: 'text', value: p.name, id: 'd-name', maxlength: 200, class: 'f-name', 'aria-label': 'Project name', placeholder: 'Project name',
     onchange: (e) => saveFields({ name: e.target.value }) });
-  const tags = h('input', { type: 'text', value: p.tags.join(', '), id: 'd-tags',
+  const tags = h('input', { type: 'text', value: p.tags.join(', '), id: 'd-tags', class: 'f-tags', 'aria-label': 'Tags, comma separated', placeholder: 'Tags, comma separated',
     onchange: (e) => saveFields({ tags: e.target.value }) });
-  const date = h('input', { type: 'date', value: p.hoped_for_date || '', id: 'd-date',
+  const date = h('input', { type: 'date', value: p.hoped_for_date || '', id: 'd-date', class: 'f-date', 'aria-label': 'Hoped-for date (optional, just a hope)', title: 'Hoped-for date (optional, just a hope)',
     onchange: (e) => saveFields({ hoped_for_date: e.target.value || null }) });
   const ongoing = h('input', { type: 'checkbox', id: 'd-ongoing', checked: p.ongoing ? true : null,
     onchange: (e) => saveFields({ ongoing: e.target.checked }) });
-  const next = h('input', { type: 'text', value: p.next_step, id: 'd-next',
+  const next = h('input', { type: 'text', value: p.next_step, id: 'd-next', placeholder: 'What is the very next thing to do?', style: 'flex:1;min-width:0',
     onchange: (e) => saveFields({ next_step: e.target.value }) });
   const notes = h('textarea', { id: 'd-notes', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
   const logbox = h('div', { id: 'logbox' });
   const linkbox = h('div', { id: 'linkbox' });
 
+  const oldTl = document.querySelector('.timeline');
+  const keep = oldTl && state.tlProject === p.id ? oldTl.scrollLeft : null;
   main.replaceChildren(
     h('p', {}, h('a', { href: '#/' }, '← All projects')),
+    h('div', { class: 'panel strip' },
+      h('div', { class: 'strip-row' },
+        name, tags, date,
+        h('span', { class: 'row nowrap' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing')),
+        h('span', { class: 'pill ' + p.status }, p.status),
+        p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
+        h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at))),
+      h('div', { class: 'strip-row' }, h('label', { for: 'd-next', class: 'inl' }, 'Next step'), next)),
+    h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p)),
     h('div', { class: 'cols' },
       h('div', { class: 'stack' },
-        h('div', { class: 'panel pad' },
-          h('label', { for: 'd-name' }, 'Name'), name,
-          h('div', { class: 'row' }, h('span', { class: 'pill ' + p.status }, p.status),
-            p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
-            h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at))),
-          h('label', { for: 'd-tags' }, 'Tags (comma separated)'), tags,
-          h('div', { class: 'row', style: 'margin-top:10px' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing (never really finishes)')),
-          h('label', { for: 'd-date' }, 'Hoped-for date (optional, just a hope)'), date),
-        h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p),
-          h('p', { class: 'small muted' }, 'Tap the number to make a step the current one. Tap a step to open its tasks and notes.')),
-        h('div', { class: 'panel pad' }, h('label', { for: 'd-next' }, 'Next step'), next,
-          h('label', { for: 'd-notes' }, 'Notes'), notes),
+        h('div', { class: 'panel pad' }, h('label', { for: 'd-notes' }, 'Project notes'), notes),
         h('div', { class: 'row' },
           p.archived
             ? h('button', { class: 'btn', onclick: () => act(() => api('PATCH', '/projects/' + p.id, { archived: false })) }, 'Restore')
@@ -309,6 +309,10 @@ function drawDetail() {
         h('div', { class: 'panel pad' }, h('h2', {}, 'Links (Linkwarden)'), linkbox))));
   refreshLog();
   loadLinks(linkbox);
+  const here = document.querySelector('.stepcard[data-current]');
+  const tl = document.querySelector('.timeline');
+  if (tl) { tl.scrollLeft = keep != null ? keep : (here ? Math.max(0, here.offsetLeft - (window.innerWidth > 900 ? 330 : 16)) : 0); }
+  state.tlProject = p.id;
   if (state.focusTask) { const el = document.getElementById('nt-' + state.focusTask); state.focusTask = null; if (el) el.focus(); }
 
   async function archive() { if (await confirmDlg(`Archive "${p.name}"? You can restore it from the Archive page.`, 'Archive')) { await act(() => api('PATCH', '/projects/' + p.id, { archived: true })); } }
@@ -337,78 +341,81 @@ function refreshLog() {
   }).catch(fail);
 }
 
+const STOPS = [[88, 52], [165, 42], [190, 55], [215, 52], [335, 78]];
+function stepColor(i, n) {
+  const t = n < 2 ? 0 : i / (n - 1) * (STOPS.length - 1);
+  const k = Math.min(Math.floor(t), STOPS.length - 2), f = t - k;
+  const hue = STOPS[k][0] + (STOPS[k + 1][0] - STOPS[k][0]) * f;
+  const sat = STOPS[k][1] + (STOPS[k + 1][1] - STOPS[k][1]) * f;
+  return `--c:hsl(${hue.toFixed(0)} ${sat.toFixed(0)}% 48%);--ct:hsl(${hue.toFixed(0)} ${Math.min(sat + 10, 90).toFixed(0)}% 30%)`;
+}
+
 function stepList(p) {
-  if (!state.open) state.open = new Set();
   const curId = p.current_stage ? p.current_stage.id : null;
   const curIndex = p.stages.findIndex((s) => s.id === curId);
-  const wrap = h('div', { class: 'steps' });
-  const plus = (pos) => h('button', { class: 'addstep', onclick: async () => {
-    const name = await askText('New step', 'Step name');
-    if (name) act(() => api('POST', `/projects/${p.id}/stages`, { name, position: pos }));
-  } }, '+ Add a step here');
-  wrap.append(plus(0));
+  const line = h('div', { class: 'timeline', tabindex: '0', role: 'list', 'aria-label': 'Steps' });
+  const n = p.stages.length;
   p.stages.forEach((s, i) => {
     const cur = s.id === curId;
     const kind = i < curIndex ? 'done' : cur ? 'current' : 'todo';
     const tasks = s.tasks || [];
     const doneCount = tasks.filter((t) => t.done).length;
-    const open = state.open.has(s.id) || (cur && !state.closed?.has(s.id));
-    const bits = [];
-    if (tasks.length) bits.push(`${doneCount}/${tasks.length} tasks`);
-    if ((s.notes || '').trim()) bits.push('notes');
-    const toggle = () => {
-      if (open) { state.open.delete(s.id); (state.closed ||= new Set()).add(s.id); }
-      else { state.open.add(s.id); state.closed?.delete(s.id); }
-      drawDetail();
-    };
-    const head = h('div', { class: 'step-head' },
-      h('button', { class: 'step-mark', 'aria-label': cur ? `${s.name} is the current step` : `Make "${s.name}" the current step`,
-        title: cur ? 'Current step' : 'Make this the current step',
-        onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, kind === 'done' ? '✓' : String(i + 1)),
-      h('button', { class: 'step-title', 'aria-expanded': String(open), onclick: toggle },
-        h('span', { class: 'step-name' }, s.name),
-        h('span', { class: 'small muted' }, bits.join(' · ')),
-        h('span', { class: 'chev', 'aria-hidden': 'true' }, open ? '▾' : '▸')));
-    const card = h('div', { class: 'step ' + kind }, head);
-    if (open) {
-      const notes = h('textarea', { class: 'step-notes', 'aria-label': `Notes for ${s.name}`, placeholder: 'Notes for this step…',
-        onchange: async (e) => {
-          try { state.detail = await api('PATCH', `/projects/${p.id}/stages/${s.id}`, { notes: e.target.value }); }
-          catch (err) { fail(err); }
-        } }, s.notes || '');
-      const list = h('ul', { class: 'tasks' }, tasks.map((t) => h('li', { class: t.done ? 'done' : '' },
-        h('input', { type: 'checkbox', id: 't' + t.id, checked: t.done ? true : null, 'aria-label': t.text,
-          onchange: (e) => act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { done: e.target.checked })) }),
-        h('label', { for: 't' + t.id }, t.text),
-        h('button', { class: 'mini plain', 'aria-label': `Edit task ${t.text}`, onclick: async () => {
-          const text = await askText('Edit task', 'Task', t.text);
-          if (text && text !== t.text) act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { text }));
-        } }, '✎'),
-        h('button', { class: 'mini plain', 'aria-label': `Remove task ${t.text}`, onclick: async () => {
-          if (await confirmDlg(`Remove the task "${t.text}"?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/tasks/${t.id}`));
-        } }, '−'))));
-      const newTask = h('input', { type: 'text', id: 'nt-' + s.id, placeholder: 'Add a task and press Enter', 'aria-label': `Add a task to ${s.name}`, maxlength: 500 });
-      const form = h('form', { class: 'row', onsubmit: (e) => {
-        e.preventDefault();
-        if (!newTask.value.trim()) return;
-        state.focusTask = s.id;
-        act(() => api('POST', `/projects/${p.id}/stages/${s.id}/tasks`, { text: newTask.value }));
-      } }, newTask, h('button', { class: 'btn sm' }, 'Add'));
-      const tools = h('div', { class: 'row step-tools' },
-        i > 0 ? h('button', { class: 'btn sm', onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i - 1 })) }, '↑ Move up') : null,
-        i < p.stages.length - 1 ? h('button', { class: 'btn sm', onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i + 1 })) }, '↓ Move down') : null,
-        h('button', { class: 'btn sm', onclick: async () => {
-          const name = await askText('Rename step', 'Step name', s.name);
-          if (name && name !== s.name) act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { name }));
-        } }, 'Rename'),
-        p.stages.length > 1 ? h('button', { class: 'btn sm danger', onclick: async () => {
-          if (await confirmDlg(`Remove the step "${s.name}"${bits.length ? ' and its notes and tasks' : ''}?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/stages/${s.id}`));
-        } }, 'Remove step') : null);
-      card.append(h('div', { class: 'step-body' }, list, form, notes, tools));
-    }
-    wrap.append(card, plus(i + 1));
+    const mover = (label, to, text) => h('button', { class: 'mini plain', 'aria-label': `${label} ${s.name}`, title: label,
+      onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: to })) }, text);
+    const taskList = h('ul', { class: 'tasks' }, tasks.map((t) => h('li', { class: t.done ? 'done' : '' },
+      h('input', { type: 'checkbox', id: 't' + t.id, checked: t.done ? true : null, 'aria-label': t.text,
+        onchange: (e) => act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { done: e.target.checked })) }),
+      h('label', { for: 't' + t.id }, t.text),
+      h('button', { class: 'mini plain', 'aria-label': `Edit task ${t.text}`, onclick: async () => {
+        const text = await askText('Edit task', 'Task', t.text);
+        if (text && text !== t.text) act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { text }));
+      } }, '✎'),
+      h('button', { class: 'mini plain', 'aria-label': `Remove task ${t.text}`, onclick: async () => {
+        if (await confirmDlg(`Remove the task "${t.text}"?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/tasks/${t.id}`));
+      } }, '−'))));
+    const newTask = h('input', { type: 'text', id: 'nt-' + s.id, placeholder: 'Add a task…', 'aria-label': `Add a task to ${s.name}`, maxlength: 500 });
+    const form = h('form', { class: 'addtask', onsubmit: (e) => {
+      e.preventDefault();
+      if (!newTask.value.trim()) return;
+      state.focusTask = s.id;
+      act(() => api('POST', `/projects/${p.id}/stages/${s.id}/tasks`, { text: newTask.value }));
+    } }, newTask);
+    const notes = h('textarea', { class: 'step-notes', 'aria-label': `Notes for ${s.name}`, placeholder: 'Notes for this step…', rows: 3,
+      onchange: async (e) => {
+        try { state.detail = await api('PATCH', `/projects/${p.id}/stages/${s.id}`, { notes: e.target.value }); }
+        catch (err) { fail(err); }
+      } }, s.notes || '');
+    const card = h('div', { class: 'stepcard ' + kind, role: 'listitem', 'data-current': cur ? '1' : null },
+      h('div', { class: 'stepbox' },
+        h('div', { class: 'step-label' }, `STEP ${String(i + 1).padStart(2, '0')}`),
+        h('div', { class: 'step-title2' }, s.name),
+        h('div', { class: 'step-state' }, kind === 'done' ? '✓ Done' : cur ? '● You are here'
+          : h('button', { class: 'linklike', onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, 'Make current')),
+        tasks.length ? h('div', { class: 'small muted' }, `${doneCount} of ${tasks.length} tasks`) : null,
+        taskList, form,
+        h('div', { class: 'step-tools' },
+          i > 0 ? mover('Move earlier', i - 1, '‹') : null,
+          i < n - 1 ? mover('Move later', i + 1, '›') : null,
+          kind !== 'todo' && !cur ? h('button', { class: 'linklike', onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, 'Go back here') : null,
+          h('button', { class: 'mini plain', 'aria-label': `Rename ${s.name}`, title: 'Rename', onclick: async () => {
+            const name = await askText('Rename step', 'Step name', s.name);
+            if (name && name !== s.name) act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { name }));
+          } }, '✎'),
+          n > 1 ? h('button', { class: 'mini plain', 'aria-label': `Remove ${s.name}`, title: 'Remove step', onclick: async () => {
+            const extra = tasks.length || (s.notes || '').trim() ? ' and its notes and tasks' : '';
+            if (await confirmDlg(`Remove the step "${s.name}"${extra}?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/stages/${s.id}`));
+          } }, '−') : null)),
+      h('div', { class: 'bubble' }, notes));
+    card.setAttribute('style', stepColor(i, n));
+    line.append(card);
+    line.append(h('div', { class: 'connector', style: stepColor(i, n) },
+      h('button', { class: 'plusdot', 'aria-label': `Add a step after ${s.name}`, title: 'Add a step here', onclick: async () => {
+        const name = await askText('New step', 'Step name');
+        if (name) act(() => api('POST', `/projects/${p.id}/stages`, { name, position: i + 1 }));
+      } }, '+'),
+      i < n - 1 ? h('span', { class: 'arrow', 'aria-hidden': 'true' }, '➜') : null));
   });
-  return wrap;
+  return line;
 }
 
 /* ------------------------------------------------------- Linkwarden */
