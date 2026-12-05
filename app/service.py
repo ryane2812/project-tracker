@@ -329,14 +329,15 @@ def create_project(db, data, source="web"):
     notes = _text(data.get("notes"), "notes")
     ongoing = _bool(data.get("ongoing", False), "ongoing")
     hoped = _date(data.get("hoped_for_date"))
+    archived = _bool(data.get("archived", False), "archived")
     stamp = now()
     low = db.execute("SELECT MIN(sort_order) FROM projects").fetchone()[0]
     sort_order = (low if low is not None else 1) - 1
     try:
         cur = db.execute(
             "INSERT INTO projects(name, next_step, notes, ongoing, hoped_for_date, sort_order, "
-            "created_at, updated_at, last_activity_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (name, next_step, notes, int(ongoing), hoped, sort_order, stamp, stamp, stamp),
+            "archived, created_at, updated_at, last_activity_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (name, next_step, notes, int(ongoing), hoped, sort_order, int(archived), stamp, stamp, stamp),
         )
     except sqlite3.IntegrityError:
         db.rollback()
@@ -697,3 +698,58 @@ def export_all(db):
     for p in projects:
         p["log"] = list_log(db, p["id"], limit=500)
     return {"exported_at": now(), "projects": projects}
+
+
+# -------------------------------------------------------------------- import
+
+def _stage_name(value):
+    if isinstance(value, dict):
+        value = value.get("name")
+    return value
+
+
+def import_projects(db, data):
+    """Add projects from a JSON file (the export format, or a plain list).
+
+    Existing projects are never changed or removed: a project whose name is
+    already in use is skipped and reported. The listed order is kept (the first
+    project in the file ends up first in "My order").
+    """
+    items = data.get("projects") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise Invalid('The file must contain a "projects" list')
+    if len(items) > 500:
+        raise Invalid("A file can hold at most 500 projects")
+    created, skipped = [], []
+    for item in reversed(items):
+        label = item.get("name") if isinstance(item, dict) else None
+        try:
+            if not isinstance(item, dict):
+                raise Invalid("Each project must be an object")
+            payload = {k: item[k] for k in ("name", "tags", "next_step", "notes", "ongoing", "hoped_for_date", "archived") if k in item}
+            if item.get("stages"):
+                if not isinstance(item["stages"], list):
+                    raise Invalid("stages must be a list")
+                payload["stages"] = [_stage_name(x) for x in item["stages"]]
+            current = _stage_name(item.get("current_stage"))
+            if current:
+                payload["current_stage"] = current
+            project = create_project(db, payload, "web")
+            for entry in reversed(item.get("log") or []):
+                if not isinstance(entry, dict) or not isinstance(entry.get("text"), str) or not entry["text"].strip():
+                    continue
+                if entry.get("auto") and entry["text"] == "Project created":
+                    continue
+                ts = entry.get("ts") if isinstance(entry.get("ts"), str) and len(entry["ts"]) <= 40 else now()
+                db.execute(
+                    "INSERT INTO log(project_id, ts, text, source, auto) VALUES (?,?,?,?,?)",
+                    (project["id"], ts, entry["text"][:MAX_TEXT], "import", 1 if entry.get("auto") else 0),
+                )
+            db.commit()
+            created.append({"id": project["id"], "name": project["name"]})
+        except ServiceError as exc:
+            db.rollback()
+            skipped.append({"name": label if isinstance(label, str) else "(unnamed)", "reason": exc.message})
+    created.reverse()
+    skipped.reverse()
+    return {"created": created, "skipped": skipped}

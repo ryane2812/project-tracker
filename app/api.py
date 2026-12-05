@@ -189,6 +189,13 @@ def make_blueprint(name, source, is_api):
     def export():
         return jsonify(service.export_all(db()))
 
+    @bp.post("/import")
+    def import_file():
+        data = request.get_json(silent=True)
+        if not isinstance(data, (dict, list)):
+            raise service.Invalid("The file is not valid JSON")
+        return jsonify(service.import_projects(db(), data))
+
     @bp.get("/chat/conversations")
     def conversations():
         return jsonify(conversations=chat.list_conversations(db()))

@@ -454,7 +454,25 @@ async function showSettings() {
           const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'project-tracker-export.json' });
           document.body.append(a); a.click(); a.remove();
         } catch (e) { fail(e); }
-      } }, 'Export everything (JSON)')));
+      } }, 'Export everything (JSON)'),
+      h('p', { class: 'small muted' }, 'Import adds projects from a JSON file (your export, or a list of projects). Existing projects are never changed; a project whose name is already in use is skipped.'),
+      h('input', { type: 'file', accept: 'application/json,.json', id: 's-import', 'aria-label': 'Choose a JSON file to import' }),
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))));
+}
+
+async function importFile() {
+  const file = $('#s-import').files[0];
+  if (!file) { toast('Choose a JSON file first'); return; }
+  let data;
+  try { data = JSON.parse(await file.text()); } catch (_) { toast('That file is not valid JSON'); return; }
+  try {
+    const r = await api('POST', '/import', data);
+    const body = h('div', {}, h('p', {}, `Added ${r.created.length} project${r.created.length === 1 ? '' : 's'}.`),
+      r.skipped.length ? h('div', {}, h('p', {}, `Skipped ${r.skipped.length}:`),
+        h('ul', {}, r.skipped.map((s) => h('li', {}, `${s.name}: ${s.reason}`)))) : null);
+    await modal({ title: 'Import finished', body, ok: 'OK' });
+    location.hash = '#/';
+  } catch (e) { fail(e); }
 }
 
 /* -------------------------------------------------------------- chat */

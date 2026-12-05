@@ -12,6 +12,7 @@ The full requirements are in [SPEC.md](SPEC.md).
 - **Ongoing** flag, **archive**, optional soft **hoped-for date** (never shown as due or overdue).
 - **Chat** (Chat button): talk to your Ollama model. It can add log entries ("I got the jig table done today"), change stages, edit notes, suggest tags, and help you decide what to work on. New projects and re-orderings are only proposed; nothing is saved until you press Confirm. The chat cannot delete anything.
 - **Linkwarden**: link a project to a Linkwarden collection or tag, see its bookmarks live, add a link, ask Linkwarden to snapshot one. The tracker never deletes anything in Linkwarden.
+- **Import / export** (Settings): export everything as JSON, or import projects from a JSON file. Import only adds projects; a project whose name is already in use is skipped and reported.
 - **REST API** at `/api/v1` (OpenAPI summary at `/api/v1/openapi.json`) for Home Assistant or other agents. It cannot delete projects, log entries or notes.
 
 ## Install with Dockge on Unraid
