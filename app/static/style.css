@@ -4,7 +4,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-app
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--accent)}
 h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 8px}h3{font-size:15px;margin:0 0 6px}
-.wrap{max-width:1440px;margin:0 auto;padding:16px}
+.wrap{max-width:1180px;margin:0 auto;padding:16px}
 header.top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
 header.top h1{margin-right:auto}
 header.top h1 a{color:inherit;text-decoration:none}
@@ -96,7 +96,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .row.nowrap{flex-wrap:nowrap}
 label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .timeline{display:flex;align-items:stretch;overflow-x:auto;scroll-snap-type:x proximity;padding:6px 4px 14px;margin:0 -4px}
-.stepcard{flex:1 1 0;min-width:190px;max-width:340px;display:flex;flex-direction:column;gap:0;scroll-snap-align:start}
+.stepcard{flex:1 1 0;min-width:190px;display:flex;flex-direction:column;gap:0;scroll-snap-align:start}
 .stepbox{flex:1;background:#fff;border:2px solid var(--c);border-radius:22px;padding:14px 14px 10px;box-shadow:4px 5px 0 #ECEAE3;display:flex;flex-direction:column;gap:6px}
 .stepcard.current .stepbox{box-shadow:4px 5px 0 var(--c)}
 .stepcard.done .stepbox{background:#FBFBF9}
@@ -120,3 +120,4 @@ label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .tasks input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--c);margin:2px 0 0}
 .mini.plain{border-left:0;min-height:32px;min-width:28px}
 @media (max-width:600px){.stepcard{flex:none;width:84vw;max-width:none}.strip .f-date{flex:1 1 150px}}
+body.wide .wrap{max-width:none}

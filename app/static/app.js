@@ -113,6 +113,7 @@ function route() {
 }
 function render() {
   const r = route();
+  document.body.classList.toggle('wide', r.name === 'detail');
   $('#search').style.display = r.name === 'list' ? '' : 'none';
   ({ list: showList, detail: () => showDetail(r.id), archive: showArchive, settings: showSettings })[r.name]();
 }
