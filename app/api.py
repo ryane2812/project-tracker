@@ -94,12 +94,14 @@ def make_blueprint(name, source, is_api):
     def patch_stage(pid, sid):
         data = _body()
         project = None
+        if "notes" in data:
+            project = service.set_stage_notes(db(), pid, sid_ref(pid, sid), data["notes"], source)
         if "name" in data:
             project = service.rename_stage(db(), pid, sid_ref(pid, sid), data["name"], source)
         if "position" in data:
             project = service.move_stage(db(), pid, sid_ref(pid, sid), data["position"], source)
         if project is None:
-            raise service.Invalid("Send a new name and/or position")
+            raise service.Invalid("Send a new name, position and/or notes")
         return jsonify(project)
 
     def sid_ref(pid, sid):
@@ -113,6 +115,15 @@ def make_blueprint(name, source, is_api):
     @bp.delete("/projects/<int:pid>/stages/<int:sid>")
     def delete_stage(pid, sid):
         return jsonify(service.remove_stage(db(), pid, sid_ref(pid, sid), source))
+
+    @bp.post("/projects/<int:pid>/stages/<int:sid>/tasks")
+    def add_task(pid, sid):
+        return jsonify(service.add_task(db(), pid, sid_ref(pid, sid), _body().get("text"), source)), 201
+
+    @bp.patch("/projects/<int:pid>/tasks/<int:tid>")
+    def patch_task(pid, tid):
+        data = _body()
+        return jsonify(service.update_task(db(), pid, tid, data.get("done"), data.get("text"), source))
 
     @bp.post("/projects/<int:pid>/current-stage")
     def current_stage(pid):
@@ -170,6 +181,10 @@ def make_blueprint(name, source, is_api):
     def delete_project(pid):
         service.delete_project(db(), pid)
         return jsonify(ok=True)
+
+    @bp.delete("/projects/<int:pid>/tasks/<int:tid>")
+    def delete_task(pid, tid):
+        return jsonify(service.remove_task(db(), pid, tid))
 
     @bp.get("/settings")
     def get_settings():
@@ -232,8 +247,10 @@ OPENAPI_ROUTES = [
     ("post", "/projects/reorder", "Set the relative manual order of the given project ids"),
     ("put", "/projects/{id}/stages", "Replace the stage list (stages, optional current_stage)"),
     ("post", "/projects/{id}/stages", "Insert a stage (name, position = 0-based index)"),
-    ("patch", "/projects/{id}/stages/{stage_id}", "Rename (name) or move (position) a stage"),
+    ("patch", "/projects/{id}/stages/{stage_id}", "Rename (name), move (position) or set the notes of a stage/step"),
     ("delete", "/projects/{id}/stages/{stage_id}", "Remove a stage (a project keeps at least one)"),
+    ("post", "/projects/{id}/stages/{stage_id}/tasks", "Add a checklist task to a step (text)"),
+    ("patch", "/projects/{id}/tasks/{task_id}", "Tick or untick a task (done) or reword it (text)"),
     ("post", "/projects/{id}/current-stage", "Set the current stage (stage name, 1-based number, or stage_id)"),
     ("get", "/projects/{id}/log", "Read log entries (newest first)"),
     ("post", "/projects/{id}/log", "Append a log entry (text)"),

@@ -77,6 +77,17 @@ MIGRATIONS = [
       created_at TEXT NOT NULL
     );
     """,
+    """
+    ALTER TABLE stages ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+    CREATE TABLE stage_tasks(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      stage_id INTEGER NOT NULL REFERENCES stages(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      done INTEGER NOT NULL DEFAULT 0,
+      position INTEGER NOT NULL
+    );
+    CREATE INDEX idx_stage_tasks ON stage_tasks(stage_id, position);
+    """,
 ]
 
 

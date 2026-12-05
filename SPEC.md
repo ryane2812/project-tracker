@@ -85,6 +85,8 @@ Each project has:
 - Stage changes are recorded as automatic log entries (for example "Stage: Buy tools → Build room").
 - A manual create starts with the default list. A create through chat starts with the list the owner and the AI agree on.
 
+Per-step details (added after v1 feedback): every stage ("step") has its own notes text and a checklist of tasks. Tasks can be added, reworded and ticked through the web app, API and chat; removing a task is web-app only. Ticking a task writes an automatic log line. Replacing the stage list keeps the notes and tasks of steps whose name is unchanged. The project list view does not load step notes or tasks.
+
 ### 4.3 Notes and activity log
 
 - **Activity log:** append-only entries, each with timestamp, text, and source (`web`, `chat`, or `api`). Entries cannot be edited or deleted in v1. Automatic entries (stage changes, archive, etc.) are marked as such.

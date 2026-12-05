@@ -122,17 +122,31 @@ def _row(db, pid):
     return row
 
 
-def _stages_for(db, ids):
+def _stages_for(db, ids, detail=False):
+    """Stages per project. `detail` adds each stage's notes and checklist."""
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
     out = {i: [] for i in ids}
     for r in db.execute(
-        f"SELECT id, project_id, name, position FROM stages WHERE project_id IN ({marks}) "
+        f"SELECT id, project_id, name, position, notes FROM stages WHERE project_id IN ({marks}) "
         "ORDER BY project_id, position",
         ids,
     ):
-        out[r["project_id"]].append({"id": r["id"], "name": r["name"], "position": r["position"]})
+        stage = {"id": r["id"], "name": r["name"], "position": r["position"]}
+        if detail:
+            stage["notes"] = r["notes"]
+            stage["tasks"] = []
+        out[r["project_id"]].append(stage)
+    if detail:
+        by_id = {s["id"]: s for stages in out.values() for s in stages}
+        if by_id:
+            sm = ",".join("?" * len(by_id))
+            for t in db.execute(
+                f"SELECT id, stage_id, text, done FROM stage_tasks WHERE stage_id IN ({sm}) ORDER BY stage_id, position, id",
+                list(by_id),
+            ):
+                by_id[t["stage_id"]]["tasks"].append({"id": t["id"], "text": t["text"], "done": bool(t["done"])})
     return out
 
 
@@ -192,7 +206,7 @@ def _serialize(row, stages, tags):
 
 def get_project(db, pid, log_limit=30):
     row = _row(db, pid)
-    p = _serialize(row, _stages_for(db, [pid])[pid], _tags_for(db, [pid])[pid])
+    p = _serialize(row, _stages_for(db, [pid], detail=True)[pid], _tags_for(db, [pid])[pid])
     p["log"] = list_log(db, pid, limit=log_limit)
     return p
 
@@ -566,15 +580,121 @@ def move_stage(db, pid, stage_ref, position, source="web"):
     return get_project(db, pid)
 
 
+MAX_TASKS = 100
+
+
+def _stage_of(db, pid, stage_ref):
+    _row(db, pid)
+    return resolve_stage(_stages_for(db, [pid])[pid], stage_ref)
+
+
+def set_stage_notes(db, pid, stage_ref, notes, source="web", append=False):
+    """Replace (or, with append=True, add to) the notes on one step."""
+    _check_source(source)
+    target = _stage_of(db, pid, stage_ref)
+    notes = _text(notes, "notes")
+    if append:
+        if not notes.strip():
+            raise Invalid("notes is required")
+        old = db.execute("SELECT notes FROM stages WHERE id=?", (target["id"],)).fetchone()[0]
+        notes = (old.rstrip() + "\n" + notes.strip()).strip() if old.strip() else notes.strip()
+        _text(notes, "notes")
+    db.execute("UPDATE stages SET notes=? WHERE id=?", (notes, target["id"]))
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def add_task(db, pid, stage_ref, text, source="web"):
+    _check_source(source)
+    target = _stage_of(db, pid, stage_ref)
+    text = _text(text, "task", 500, required=True).strip()
+    count = db.execute("SELECT COUNT(*) FROM stage_tasks WHERE stage_id=?", (target["id"],)).fetchone()[0]
+    if count >= MAX_TASKS:
+        raise Invalid(f"a step can have at most {MAX_TASKS} tasks")
+    db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,0,?)", (target["id"], text, count))
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def _task_row(db, pid, task_id):
+    row = db.execute(
+        "SELECT t.id, t.text, t.done, t.stage_id, s.name AS stage FROM stage_tasks t "
+        "JOIN stages s ON s.id=t.stage_id WHERE t.id=? AND s.project_id=?",
+        (task_id, pid),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"Task {task_id} not found")
+    return row
+
+
+def find_task(db, pid, ref):
+    """A task reference is a task id (int) or part of its text (must be unique)."""
+    _row(db, pid)
+    if isinstance(ref, int) and not isinstance(ref, bool):
+        return _task_row(db, pid, ref)["id"]
+    if not isinstance(ref, str) or not ref.strip():
+        raise Invalid("task is required")
+    rows = db.execute(
+        "SELECT t.id, t.text, t.done FROM stage_tasks t JOIN stages s ON s.id=t.stage_id WHERE s.project_id=?",
+        (pid,),
+    ).fetchall()
+    text = ref.strip().lower()
+    exact = [r for r in rows if r["text"].lower() == text]
+    found = exact or [r for r in rows if text in r["text"].lower()]
+    if len(found) == 1:
+        return found[0]["id"]
+    if not found:
+        raise NotFound(f'No task matching "{ref}"')
+    raise Ambiguous(f'"{ref}" matches more than one task', {"candidates": [r["text"] for r in found]})
+
+
+def update_task(db, pid, task_id, done=None, text=None, source="web"):
+    _check_source(source)
+    row = _task_row(db, pid, task_id)
+    if done is None and text is None:
+        raise Invalid("Send done and/or text")
+    if text is not None:
+        text = _text(text, "task", 500, required=True).strip()
+        db.execute("UPDATE stage_tasks SET text=? WHERE id=?", (text, row["id"]))
+    if done is not None:
+        done = _bool(done, "done")
+        db.execute("UPDATE stage_tasks SET done=? WHERE id=?", (int(done), row["id"]))
+        if done and not row["done"]:
+            _add_log(db, pid, f'Done: {text or row["text"]} ({row["stage"]})', source, True)
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
+def remove_task(db, pid, task_id):
+    """Web app only: agents and chat cannot delete."""
+    row = _task_row(db, pid, task_id)
+    db.execute("DELETE FROM stage_tasks WHERE id=?", (row["id"],))
+    _touch(db, pid, fields=True)
+    db.commit()
+    return get_project(db, pid)
+
+
 def replace_stages(db, pid, names, current_stage=None, source="web"):
     _check_source(source)
     row = _row(db, pid)
     names = _clean_stage_names(names)
     old = _stages_for(db, [pid])[pid]
     old_current = next((s["name"] for s in old if s["id"] == row["current_stage_id"]), None)
+    kept = {}
+    for st in _stages_for(db, [pid], detail=True)[pid]:
+        kept.setdefault(st["name"].lower(), st)
     db.execute("DELETE FROM stages WHERE project_id=?", (pid,))
     for i, n in enumerate(names):
-        db.execute("INSERT INTO stages(project_id, name, position) VALUES (?,?,?)", (pid, n, i))
+        old_stage = kept.pop(n.lower(), None)
+        sid = db.execute(
+            "INSERT INTO stages(project_id, name, position, notes) VALUES (?,?,?,?)",
+            (pid, n, i, old_stage["notes"] if old_stage else ""),
+        ).lastrowid
+        for t_i, t in enumerate(old_stage["tasks"] if old_stage else []):
+            db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,?,?)", (sid, t["text"], int(t["done"]), t_i))
     stages = _stages_for(db, [pid])[pid]
     if current_stage not in (None, ""):
         try:
@@ -697,6 +817,9 @@ def export_all(db):
             offset += 500
     for p in projects:
         p["log"] = list_log(db, p["id"], limit=500)
+        detailed = _stages_for(db, [p["id"]], detail=True)[p["id"]]
+        p["stages"] = detailed
+        p["current_stage"] = next((s for s in detailed if p["current_stage"] and s["id"] == p["current_stage"]["id"]), None)
     return {"exported_at": now(), "projects": projects}
 
 
@@ -706,6 +829,25 @@ def _stage_name(value):
     if isinstance(value, dict):
         value = value.get("name")
     return value
+
+
+def _import_stage_details(db, project, raw_stages):
+    by_name = {s["name"].lower(): s["id"] for s in project["stages"]}
+    for raw in raw_stages:
+        if not isinstance(raw, dict):
+            continue
+        sid = by_name.get(str(raw.get("name", "")).strip().lower())
+        if sid is None:
+            continue
+        notes = raw.get("notes")
+        if isinstance(notes, str) and notes.strip():
+            db.execute("UPDATE stages SET notes=? WHERE id=?", (notes[:MAX_TEXT], sid))
+        tasks = raw.get("tasks") if isinstance(raw.get("tasks"), list) else []
+        for i, t in enumerate(tasks[:MAX_TASKS]):
+            text = t.get("text") if isinstance(t, dict) else t
+            if isinstance(text, str) and text.strip():
+                done = bool(t.get("done")) if isinstance(t, dict) else False
+                db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,?,?)", (sid, text.strip()[:500], int(done), i))
 
 
 def import_projects(db, data):
@@ -735,6 +877,7 @@ def import_projects(db, data):
             if current:
                 payload["current_stage"] = current
             project = create_project(db, payload, "web")
+            _import_stage_details(db, project, item.get("stages") or [])
             for entry in reversed(item.get("log") or []):
                 if not isinstance(entry, dict) or not isinstance(entry.get("text"), str) or not entry["text"].strip():
                     continue

@@ -31,6 +31,7 @@ Use the tools to read or change tracker data. Never invent projects, stages, not
 - When the owner says they did something on a project, call add_log_entry with a short factual sentence.
 - You cannot delete projects, log entries, notes or links. If asked, say that deleting is done in the web app (you can archive projects).
 - For "what should I work on?" questions, use list_projects (for example sort by last_activity) and use only what the tracker contains: stage, next step, notes, recent activity, the ongoing flag, hoped-for dates and tags. Give a short ranked list with a one-line reason each, say when information is missing, and respect limits the owner states (a tag, time available). Only change the order through propose_reorder, which the owner must confirm.
+- Each step (stage) of a project can hold notes and a checklist of tasks. When the owner plans how to do a step, use add_step_task and add_step_note. When they say a task is finished, use complete_step_task.
 - Keep replies short and plain."""
 
 _PROJECT = {"type": "string", "description": "Project name (or id)"}
@@ -99,6 +100,24 @@ TOOLS = [
     ),
     _tool("remove_stage", "Remove a stage from a project (a project keeps at least one stage).", {"project": _PROJECT, "stage": {"type": "string"}}, ["project", "stage"]),
     _tool("rename_stage", "Rename a stage.", {"project": _PROJECT, "stage": {"type": "string"}, "new_name": {"type": "string"}}, ["project", "stage", "new_name"]),
+    _tool(
+        "add_step_note",
+        "Add a line of notes to one step (stage) of a project. It is appended; existing notes are kept.",
+        {"project": _PROJECT, "stage": {"type": "string", "description": "Stage name or number"}, "note": {"type": "string"}},
+        ["project", "stage", "note"],
+    ),
+    _tool(
+        "add_step_task",
+        "Add a checklist task to one step (stage) of a project.",
+        {"project": _PROJECT, "stage": {"type": "string", "description": "Stage name or number"}, "task": {"type": "string"}},
+        ["project", "stage", "task"],
+    ),
+    _tool(
+        "complete_step_task",
+        "Tick off a checklist task (matched by its text) on a project.",
+        {"project": _PROJECT, "task": {"type": "string", "description": "The task text, or part of it"}},
+        ["project", "task"],
+    ),
     _tool("archive_project", "Archive a project (hides it from the main list; it can be restored).", {"project": _PROJECT}, ["project"]),
     _tool("restore_project", "Restore an archived project.", {"project": _PROJECT}, ["project"]),
     _tool(
@@ -132,7 +151,10 @@ def _summary(p):
 
 def _full(p):
     out = {k: p[k] for k in ("id", "name", "tags", "next_step", "notes", "ongoing", "hoped_for_date", "status", "archived", "last_activity_at")}
-    out["stages"] = [s["name"] for s in p["stages"]]
+    out["stages"] = [
+        {"name": s["name"], "notes": s.get("notes", ""), "tasks": [{"text": t["text"], "done": t["done"]} for t in s.get("tasks", [])]}
+        for s in p["stages"]
+    ]
     out["current_stage"] = p["current_stage"]["name"] if p["current_stage"] else None
     out["linkwarden"] = p["linkwarden_ref"]
     out["recent_log"] = [{"ts": e["ts"], "text": e["text"]} for e in p.get("log", [])[:10]]
@@ -245,6 +267,18 @@ def _run(db, cid, name, a):
         pid = _pid(db, a.get("project"))
         p = S.rename_stage(db, pid, a.get("stage"), a.get("new_name"), "chat")
         return {"ok": True, "stages": [s["name"] for s in p["stages"]]}, f'Renamed a stage in "{p["name"]}"'
+    if name == "add_step_note":
+        pid = _pid(db, a.get("project"))
+        p = S.set_stage_notes(db, pid, a.get("stage"), a.get("note"), "chat", append=True)
+        return {"ok": True}, f'Added a step note to "{p["name"]}"'
+    if name == "add_step_task":
+        pid = _pid(db, a.get("project"))
+        p = S.add_task(db, pid, a.get("stage"), a.get("task"), "chat")
+        return {"ok": True}, f'Added a task to "{p["name"]}"'
+    if name == "complete_step_task":
+        pid = _pid(db, a.get("project"))
+        p = S.update_task(db, pid, S.find_task(db, pid, a.get("task")), done=True, source="chat")
+        return {"ok": True}, f'Ticked off a task on "{p["name"]}"'
     if name == "archive_project":
         p = S.archive_project(db, _pid(db, a.get("project")), "chat")
         return {"ok": True}, f'Archived "{p["name"]}"'

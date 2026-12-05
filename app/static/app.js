@@ -292,8 +292,8 @@ function drawDetail() {
           h('label', { for: 'd-tags' }, 'Tags (comma separated)'), tags,
           h('div', { class: 'row', style: 'margin-top:10px' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing (never really finishes)')),
           h('label', { for: 'd-date' }, 'Hoped-for date (optional, just a hope)'), date),
-        h('div', { class: 'panel pad' }, h('h2', {}, 'Stages'), stepper(p),
-          h('p', { class: 'small muted' }, 'Tap a stage to make it current. Use + to add a stage, − to remove one, ‹ › to move it.')),
+        h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p),
+          h('p', { class: 'small muted' }, 'Tap the number to make a step the current one. Tap a step to open its tasks and notes.')),
         h('div', { class: 'panel pad' }, h('label', { for: 'd-next' }, 'Next step'), next,
           h('label', { for: 'd-notes' }, 'Notes'), notes),
         h('div', { class: 'row' },
@@ -309,6 +309,7 @@ function drawDetail() {
         h('div', { class: 'panel pad' }, h('h2', {}, 'Links (Linkwarden)'), linkbox))));
   refreshLog();
   loadLinks(linkbox);
+  if (state.focusTask) { const el = document.getElementById('nt-' + state.focusTask); state.focusTask = null; if (el) el.focus(); }
 
   async function archive() { if (await confirmDlg(`Archive "${p.name}"? You can restore it from the Archive page.`, 'Archive')) { await act(() => api('PATCH', '/projects/' + p.id, { archived: true })); } }
   async function remove() {
@@ -336,27 +337,76 @@ function refreshLog() {
   }).catch(fail);
 }
 
-function stepper(p) {
-  const wrap = h('div', { class: 'stepper' });
-  const plus = (pos) => h('button', { class: 'plus', 'aria-label': 'Add a stage here', title: 'Add a stage here', onclick: async () => {
-    const name = await askText('New stage', 'Stage name');
+function stepList(p) {
+  if (!state.open) state.open = new Set();
+  const curId = p.current_stage ? p.current_stage.id : null;
+  const curIndex = p.stages.findIndex((s) => s.id === curId);
+  const wrap = h('div', { class: 'steps' });
+  const plus = (pos) => h('button', { class: 'addstep', onclick: async () => {
+    const name = await askText('New step', 'Step name');
     if (name) act(() => api('POST', `/projects/${p.id}/stages`, { name, position: pos }));
-  } }, '+');
+  } }, '+ Add a step here');
   wrap.append(plus(0));
   p.stages.forEach((s, i) => {
-    const cur = p.current_stage && s.id === p.current_stage.id;
-    wrap.append(h('div', { class: 'stage' + (cur ? ' current' : '') },
-      h('button', { class: 'stage-name', 'aria-pressed': String(!!cur), onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, s.name),
-      i > 0 ? h('button', { class: 'mini', 'aria-label': `Move ${s.name} earlier`, onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i - 1 })) }, '‹') : null,
-      i < p.stages.length - 1 ? h('button', { class: 'mini', 'aria-label': `Move ${s.name} later`, onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i + 1 })) }, '›') : null,
-      h('button', { class: 'mini', 'aria-label': `Rename ${s.name}`, onclick: async () => {
-        const name = await askText('Rename stage', 'Stage name', s.name);
-        if (name && name !== s.name) act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { name }));
-      } }, '✎'),
-      p.stages.length > 1 ? h('button', { class: 'mini', 'aria-label': `Remove ${s.name}`, onclick: async () => {
-        if (await confirmDlg(`Remove the stage "${s.name}"?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/stages/${s.id}`));
-      } }, '−') : null));
-    wrap.append(plus(i + 1));
+    const cur = s.id === curId;
+    const kind = i < curIndex ? 'done' : cur ? 'current' : 'todo';
+    const tasks = s.tasks || [];
+    const doneCount = tasks.filter((t) => t.done).length;
+    const open = state.open.has(s.id) || (cur && !state.closed?.has(s.id));
+    const bits = [];
+    if (tasks.length) bits.push(`${doneCount}/${tasks.length} tasks`);
+    if ((s.notes || '').trim()) bits.push('notes');
+    const toggle = () => {
+      if (open) { state.open.delete(s.id); (state.closed ||= new Set()).add(s.id); }
+      else { state.open.add(s.id); state.closed?.delete(s.id); }
+      drawDetail();
+    };
+    const head = h('div', { class: 'step-head' },
+      h('button', { class: 'step-mark', 'aria-label': cur ? `${s.name} is the current step` : `Make "${s.name}" the current step`,
+        title: cur ? 'Current step' : 'Make this the current step',
+        onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, kind === 'done' ? '✓' : String(i + 1)),
+      h('button', { class: 'step-title', 'aria-expanded': String(open), onclick: toggle },
+        h('span', { class: 'step-name' }, s.name),
+        h('span', { class: 'small muted' }, bits.join(' · ')),
+        h('span', { class: 'chev', 'aria-hidden': 'true' }, open ? '▾' : '▸')));
+    const card = h('div', { class: 'step ' + kind }, head);
+    if (open) {
+      const notes = h('textarea', { class: 'step-notes', 'aria-label': `Notes for ${s.name}`, placeholder: 'Notes for this step…',
+        onchange: async (e) => {
+          try { state.detail = await api('PATCH', `/projects/${p.id}/stages/${s.id}`, { notes: e.target.value }); }
+          catch (err) { fail(err); }
+        } }, s.notes || '');
+      const list = h('ul', { class: 'tasks' }, tasks.map((t) => h('li', { class: t.done ? 'done' : '' },
+        h('input', { type: 'checkbox', id: 't' + t.id, checked: t.done ? true : null, 'aria-label': t.text,
+          onchange: (e) => act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { done: e.target.checked })) }),
+        h('label', { for: 't' + t.id }, t.text),
+        h('button', { class: 'mini plain', 'aria-label': `Edit task ${t.text}`, onclick: async () => {
+          const text = await askText('Edit task', 'Task', t.text);
+          if (text && text !== t.text) act(() => api('PATCH', `/projects/${p.id}/tasks/${t.id}`, { text }));
+        } }, '✎'),
+        h('button', { class: 'mini plain', 'aria-label': `Remove task ${t.text}`, onclick: async () => {
+          if (await confirmDlg(`Remove the task "${t.text}"?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/tasks/${t.id}`));
+        } }, '−'))));
+      const newTask = h('input', { type: 'text', id: 'nt-' + s.id, placeholder: 'Add a task and press Enter', 'aria-label': `Add a task to ${s.name}`, maxlength: 500 });
+      const form = h('form', { class: 'row', onsubmit: (e) => {
+        e.preventDefault();
+        if (!newTask.value.trim()) return;
+        state.focusTask = s.id;
+        act(() => api('POST', `/projects/${p.id}/stages/${s.id}/tasks`, { text: newTask.value }));
+      } }, newTask, h('button', { class: 'btn sm' }, 'Add'));
+      const tools = h('div', { class: 'row step-tools' },
+        i > 0 ? h('button', { class: 'btn sm', onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i - 1 })) }, '↑ Move up') : null,
+        i < p.stages.length - 1 ? h('button', { class: 'btn sm', onclick: () => act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { position: i + 1 })) }, '↓ Move down') : null,
+        h('button', { class: 'btn sm', onclick: async () => {
+          const name = await askText('Rename step', 'Step name', s.name);
+          if (name && name !== s.name) act(() => api('PATCH', `/projects/${p.id}/stages/${s.id}`, { name }));
+        } }, 'Rename'),
+        p.stages.length > 1 ? h('button', { class: 'btn sm danger', onclick: async () => {
+          if (await confirmDlg(`Remove the step "${s.name}"${bits.length ? ' and its notes and tasks' : ''}?`, 'Remove')) act(() => api('DELETE', `/projects/${p.id}/stages/${s.id}`));
+        } }, 'Remove step') : null);
+      card.append(h('div', { class: 'step-body' }, list, form, notes, tools));
+    }
+    wrap.append(card, plus(i + 1));
   });
   return wrap;
 }

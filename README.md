@@ -7,7 +7,7 @@ The full requirements are in [SPEC.md](SPEC.md).
 ## What it does
 
 - **Table on desktop, cards on phone**, with filter chips, search and your own manual order (drag rows, or use the up/down buttons).
-- **Per-project stages.** Tap a stage to make it current (forwards or backwards). `+` inserts a stage, `-` removes one, and you can rename or move them. New projects start with Idea, Planning, In Progress, Blocked/Waiting, Done.
+- **Per-project steps.** Each project is a step-by-step list. Tap a step's number to make it current (forwards or backwards); tap the step to open its own checklist of tasks and its own notes. Add, rename, move or remove steps. Ticking a task adds a line to the activity log. New projects start with Idea, Planning, In Progress, Blocked/Waiting, Done.
 - **Notes**: a next step, a notes box, and an append-only dated activity log.
 - **Ongoing** flag, **archive**, optional soft **hoped-for date** (never shown as due or overdue).
 - **Chat** (Chat button): talk to your Ollama model. It can add log entries ("I got the jig table done today"), change stages, edit notes, suggest tags, and help you decide what to work on. New projects and re-orderings are only proposed; nothing is saved until you press Confirm. The chat cannot delete anything.
@@ -47,7 +47,7 @@ curl -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application
   -d '{"text": "Finished the jig table"}' http://server:8080/api/v1/projects/1/log
 ```
 
-Main endpoints: `GET/POST /projects`, `GET/PATCH /projects/{id}`, `PUT/POST /projects/{id}/stages`, `PATCH/DELETE /projects/{id}/stages/{stage_id}`, `POST /projects/{id}/current-stage`, `GET/POST /projects/{id}/log`, `POST /projects/reorder`, `GET /tags`, and the Linkwarden links routes. If `API_TOKEN` is empty the API rejects every request.
+Main endpoints: `GET/POST /projects`, `GET/PATCH /projects/{id}`, `PUT/POST /projects/{id}/stages`, `PATCH/DELETE /projects/{id}/stages/{stage_id}`, `POST /projects/{id}/stages/{stage_id}/tasks`, `PATCH /projects/{id}/tasks/{task_id}`, `POST /projects/{id}/current-stage`, `GET/POST /projects/{id}/log`, `POST /projects/reorder`, `GET /tags`, and the Linkwarden links routes. If `API_TOKEN` is empty the API rejects every request.
 
 ## Development
 
