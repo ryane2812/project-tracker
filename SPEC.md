@@ -73,6 +73,7 @@ Each project has:
 | linkwarden_ref | optional (type: collection or tag, id, display name) | see 4.8 |
 | archived | boolean | default false |
 | created_at, updated_at | timestamps | |
+| last_activity_at | timestamp, derived | time of the most recent log entry or edit; used for sorting and for AI priority suggestions |
 
 ### 4.2 Stages
 
@@ -96,6 +97,7 @@ Each project has:
 - No separate high/medium/low field. Priority is the owner's manual order.
 - The list view has a "My order" sort that follows `sort_order`; the owner drags (or uses move up/down controls on touch screens) to reorder. The table can also be sorted by name, tag, or progress; this does not change `sort_order`.
 - New projects go to the top of "My order" unless the owner specifies otherwise.
+- The list may grow large. The owner can ask the AI for priorities ("what should I work on?"), see 4.9. The AI's suggestions never change `sort_order` on their own.
 
 ### 4.5 Tags
 
@@ -137,6 +139,9 @@ Each project has:
   - append activity log entries ("I got X done today" becomes a log entry on the right project)
   - archive and restore a project
   - read a project's linked Linkwarden bookmarks, add a bookmark, trigger a snapshot
+  - **recommend what to work on** (see below)
+- **Priority suggestions.** The owner can ask things like "what should I work on?", "what should I do in the next two hours?" or "which projects have stalled?". The AI looks at the tracker's data only: current stage, next step, notes, recent log activity (`last_activity_at`), the Ongoing flag, hoped-for date, tags, and the owner's manual order. It returns a short ranked list with a one-line reason for each, based on what is actually in the tracker, and says so when it lacks information instead of guessing. The owner can narrow the request in plain words (a tag, time available, "something small", "something blocked"). The suggestion is advice only: the AI may offer to reorder the list accordingly, and changes `sort_order` only after the owner confirms.
+- With a large list, the chat works from compact project summaries (name, tags, stage, next step, `last_activity_at`) and fetches full notes and logs only for the shortlisted projects, so it stays fast with a local model.
 - **Creating a project through chat is a conversation.** The owner and the AI work out the stages together and the AI may propose tags. The AI presents a proposed project (name, stages, current stage, tags, next step) and **nothing is saved until the owner confirms**.
 - Other write actions are executed when requested and shown in the chat (for example "Added log entry to Garage frame shop"), with an easy way to see the result. If the AI is unsure which project the owner means, it asks instead of guessing.
 - Conversations are stored in the SQLite file, listed by date, and can be reopened.
@@ -147,7 +152,7 @@ Each project has:
 ### 5.1 Main screen
 
 - Header with the title and a **+ New project** button. A chat button opens the chat panel.
-- **Filter chips** across the top: All plus each tag. Horizontally scrollable on narrow screens.
+- **Filter chips** across the top: All plus each tag. Horizontally scrollable on narrow screens. A search box beside them filters by name, tag, next step and notes, so the list stays usable as it grows.
 - **Desktop (wide screens): table.** Columns: Project, Category (tags), Stage (current stage name), Progress (a bar and "n/m"), Next step, Status (Active, Waiting, Ongoing as derived, see below). Sortable by Project, Category and Progress, plus "My order". Rows open the detail view.
 - **Phone (narrow screens): cards.** One card per project: name, Ongoing badge if set, tags, a segmented stage bar where tapping a segment sets the current stage, "Stage n of m · name", and the next step. Tapping the card body opens the detail view. Tap targets are at least 44 px.
 - The layout switches automatically by screen width; both layouts share the same data and the same filters.
@@ -177,7 +182,7 @@ A searchable list of archived projects with a Restore action and (UI only, with 
 
 | Method and path | Purpose |
 |---|---|
-| `GET /projects` | List projects. Filters: `tag`, `archived`, `q` (search). Ordered by `sort_order`. |
+| `GET /projects` | List projects. Filters: `tag`, `archived`, `q` (search). Ordered by `sort_order` by default; `sort=last_activity` is also supported. Paginated (`limit`, `offset`) and returns `last_activity_at` for each project. |
 | `POST /projects` | Create a project (name, optional tags, stages, current stage, next step, notes, ongoing, hoped-for date). |
 | `GET /projects/{id}` | Get one project with stages and recent log. |
 | `PATCH /projects/{id}` | Update name, tags, next step, notes, ongoing, hoped-for date, archived, linkwarden_ref. |
@@ -243,7 +248,7 @@ Note: removing a stage is a structural edit and is permitted through the API and
 
 1. The web UI has no login, because access is limited to the LAN and Tailscale.
 2. Categories are free-form tags, not a fixed list.
-3. "Priority or manual ordering" means manual ordering only, with no separate priority field.
+3. "Priority or manual ordering" means manual ordering only, with no separate priority field. In addition, the owner can ask the AI what to work on (see 4.9); that is advice, and it changes the order only if the owner confirms.
 4. The database is one SQLite file in the appdata folder.
 5. Packaging is a Dockerfile plus a docker-compose file with Unraid-friendly settings (port, appdata path), deployed and configured through Dockge, including the tokens. An Unraid Community Apps template is optional.
 6. Log entries record their source (`web`, `chat`, `api`).
@@ -269,6 +274,8 @@ Note: removing a stage is a structural edit and is permitted through the API and
 11. A project linked to a Linkwarden collection shows its bookmarks. The owner can add a link and trigger a snapshot. When Linkwarden is off or the token is wrong, a message appears and the rest of the page still works. The tracker never deletes anything in Linkwarden.
 12. With Ollama stopped, the chat shows an error and the rest of the app works.
 13. The data survives a container restart and an image update. Export returns valid JSON.
+14. With at least 50 sample projects, asking the chat "what should I work on?" returns a short ranked list with a reason for each, using only data in the tracker. It does not change the order unless the owner confirms an offered reorder. Asking for a narrower list (for example "something in the garage under two hours") respects the request.
+15. With at least 200 sample projects, the main screen search and filter chips stay responsive and the list loads without noticeable delay.
 
 ## 13. Testing and validation
 
@@ -294,5 +301,7 @@ Note: removing a stage is a structural edit and is permitted through the API and
 - Confirm Linkwarden endpoint and query details against the installed version (4.8).
 - Confirm which Ollama model supports tool calling well enough for project planning on the available GPU; the spec does not choose a model.
 - Decide later whether the Status column should become an explicit stored field if the derived rule is not good enough.
+- Priority suggestions rely only on the tracker's existing fields. If the suggestions are not good enough, consider optional fields such as effort or estimated size, or "why it matters" (not added for v1).
+- Confirm whether a local model can give useful priority suggestions over a large list; the compact-summary approach in 4.9 is meant to keep this workable.
 - Decide whether Linkwarden links should also be editable or removable from the tracker in a future version (excluded for now).
 - The external agent (voice or Home Assistant) integration is deferred; the API is the interface it will use.
