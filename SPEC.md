@@ -122,7 +122,7 @@ Each project has:
 - The tracker may **create** a bookmark in Linkwarden (in the linked collection, or tagged with the linked tag) from the UI, the API, or chat.
 - The tracker may ask Linkwarden to **snapshot ("archive")** a link. In Linkwarden's API this triggers a page capture (screenshot, PDF, saved copy). It is not a hidden/archived flag.
 - The tracker **never deletes** links, collections or tags in Linkwarden. It also never edits existing bookmarks in v1.
-- Settings hold the Linkwarden base URL and an API token (see 7). If Linkwarden is unreachable or the token is invalid, the Links section shows a small "Linkwarden unavailable" message with the reason, and the rest of the project page works normally.
+- Settings hold the Linkwarden base URL; the Linkwarden API token comes from the Dockge stack's environment (see 7). If Linkwarden is unreachable or the token is invalid, the Links section shows a small "Linkwarden unavailable" message with the reason, and the rest of the project page works normally.
 - Implementation note: Linkwarden's documented API includes `GET/POST /api/v1/links`, `GET/POST /api/v1/collections`, `GET /api/v1/tags` and `PUT /api/v1/links/:id/archive`, with bearer-token authentication. Endpoint behavior and query parameters must be verified against the owner's installed Linkwarden version before implementation.
 
 ### 4.9 Built-in chat
@@ -163,7 +163,7 @@ Each project has:
 
 ### 5.3 Settings
 
-Ollama URL and model, Linkwarden URL and token, API token management (generate, show once, revoke), and a data export button (see 9).
+Ollama URL and model, Linkwarden URL, a read-only indicator of whether the API token and the Linkwarden token are set (the tokens themselves are set in the Dockge stack, see 7), and a data export button (see 9).
 
 ### 5.4 Archive view
 
@@ -201,8 +201,8 @@ Note: removing a stage is a structural edit and is permitted through the API and
 ## 7. Security and safety
 
 - No login on the web UI. The app must only be reachable on the LAN and through Tailscale; the deployment instructions must say not to port-forward it or put it behind a public reverse proxy.
-- API tokens are stored hashed. A token is shown once at creation. Tokens can be revoked in Settings.
-- The Linkwarden token and Ollama URL are stored in the database or a config file in the appdata folder, are never logged, and are never returned in full by any API (show only that one is set).
+- Tokens are set in the Dockge stack (the compose file or its `.env`), not generated or edited in the app. The API token is read from an environment variable (suggested name `API_TOKEN`) and the Linkwarden token from another (suggested name `LINKWARDEN_TOKEN`). To change or revoke a token, edit it in Dockge and redeploy the stack.
+- Token values are never stored in the database, never logged, never returned by any API, and never shown in the UI. Settings shows only whether each token is set. API requests are checked against the configured token with a constant-time comparison. If `API_TOKEN` is not set, the API rejects all requests (the web UI still works).
 - Input is validated and output is escaped to prevent XSS. Free text from the owner or the AI is treated as untrusted when rendered.
 - The chat's tool set contains no delete action, and the server (not only the model) enforces this, so a model mistake or prompt injection cannot delete data.
 - Text from Linkwarden bookmarks (titles, descriptions) is shown to the owner but must not be passed to the chat model as instructions. If bookmark content is given to the model as context, it is labeled as data.
@@ -213,7 +213,7 @@ Note: removing a stage is a structural edit and is permitted through the API and
 - **Runtime:** one Docker container. Python 3 with FastAPI (recommended, for the automatic OpenAPI schema and for streaming chat responses) or Flask. SQLite for storage.
 - **Frontend:** served by the same app, responsive (CSS media queries), no separate build pipeline required. Server-rendered pages with light JavaScript are acceptable. (Assumption, see section 11.)
 - **Persistence:** one SQLite database file and a small config file under a mounted volume (default `/data`, mapped to a folder in Unraid appdata). Use schema migrations from the first version.
-- **Configuration:** environment variables for port, data path and optional initial Ollama and Linkwarden settings; runtime changes through Settings.
+- **Configuration:** environment variables, set in the Dockge stack, for port, data path, the API token, the Linkwarden token, and optional initial Ollama and Linkwarden URLs. Non-secret settings (Ollama URL and model, Linkwarden URL) can also be changed at runtime in Settings. Tokens are never editable in the app.
 - **Single set of actions:** the web UI, REST API and chat all call one internal service layer, so behavior (validation, logging, source tagging) is identical.
 - **Chat integration:** call Ollama's chat API with the tool definitions for the actions in 4.9; execute tool calls in the service layer; return results to the model; stream the final reply to the UI.
 - **Linkwarden client:** a small module that wraps the API calls in 4.8, with timeouts and clear error handling.
@@ -245,7 +245,7 @@ Note: removing a stage is a structural edit and is permitted through the API and
 2. Categories are free-form tags, not a fixed list.
 3. "Priority or manual ordering" means manual ordering only, with no separate priority field.
 4. The database is one SQLite file in the appdata folder.
-5. Packaging is a Dockerfile plus a docker-compose file with Unraid-friendly settings (port, appdata path). An Unraid Community Apps template is optional.
+5. Packaging is a Dockerfile plus a docker-compose file with Unraid-friendly settings (port, appdata path), deployed and configured through Dockge, including the tokens. An Unraid Community Apps template is optional.
 6. Log entries record their source (`web`, `chat`, `api`).
 7. Chat conversations are stored in the same SQLite file.
 8. Only one tag filter chip is active at a time.
