@@ -17,12 +17,12 @@ The full requirements are in [SPEC.md](SPEC.md).
 
 ## Install with Dockge on Unraid
 
-1. Put this repository in a Dockge stack folder, for example `/opt/stacks/project-tracker` (clone it there so `build: .` works).
+1. Create a Dockge stack named `project-tracker` and paste in `compose.yaml`. It uses the image `ghcr.io/ryane2812/project-tracker:latest`, which GitHub builds on every push to `main` (see `.github/workflows/image.yml`). The package must be public so Dockge can pull it without logging in: after the first build, open the repo's Packages, then Package settings, then Change visibility.
 2. In Dockge, open the stack and set the values from `.env.example` in its `.env`:
    - `API_TOKEN` and `LINKWARDEN_TOKEN` (tokens live **only** here; the app never stores or shows them),
    - `LINKWARDEN_URL`, `OLLAMA_URL`, `OLLAMA_MODEL` (starting values; the URLs and model can be changed later in Settings),
    - `APPDATA_PATH` if you do not want `/mnt/user/appdata/project-tracker`.
-3. Deploy. Open `http://<server>:8080` on your LAN, or over Tailscale.
+3. Deploy. To update later, press **Update** in Dockge. Open `http://<server>:8080` on your LAN, or over Tailscale.
 4. Open **Settings** to check that both tokens show as "set".
 
 Do not port-forward this app or put it behind a public reverse proxy. The web app has no login on purpose; it relies on being reachable only from your LAN and Tailscale.
@@ -62,4 +62,3 @@ python -m pytest
 - It uses Flask (the spec allows Flask or FastAPI). The OpenAPI document is a hand-written summary.
 - Chat replies arrive when the model finishes (they are not streamed word by word yet).
 - The Linkwarden calls follow its public API documentation and have only been tested against a mock. Check them against your Linkwarden version (list collections/tags/links, create link, snapshot) before relying on them.
-- The Docker image and compose file have not been built or run yet.

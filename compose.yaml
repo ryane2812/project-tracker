@@ -1,9 +1,10 @@
 # Project Tracker: Dockge / Docker Compose stack.
-# Put this folder in your Dockge stacks directory (for example /opt/stacks/project-tracker)
-# and set the values below in the stack's .env (see .env.example).
+# Create a Dockge stack with this file and set the values below in the stack's .env (see .env.example).
+# The image is built by GitHub on every push to main; Dockge's "Update" button pulls the latest one.
 services:
   project-tracker:
-    build: .
+    image: ghcr.io/ryane2812/project-tracker:latest
+    pull_policy: always
     container_name: project-tracker
     restart: unless-stopped
     user: "99:100"                      # Unraid nobody:users
