@@ -615,6 +615,9 @@ async function uploadUpdate() {
     onchange: async () => { if (file.files[0]) area.value = await file.files[0].text(); } });
   const ok = await modal({ title: 'Upload AI update', ok: 'Apply update', body: h('div', {},
     h('p', { class: 'small muted' }, 'Paste what your AI replied when you said "update the tracker", or choose the file. It only adds things and moves steps forward; it never deletes.'),
+    h('div', { class: 'row', style: 'margin-bottom:10px' },
+      h('button', { type: 'button', class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
+      h('button', { type: 'button', class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
     file, h('label', { style: 'margin-top:10px' }, 'Or paste it here'), area) });
   if (!ok) return;
   let data;

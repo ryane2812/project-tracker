@@ -942,6 +942,27 @@ def apply_status(db, data, source="web"):
     return {"results": [_status_one(db, item, source) for item in items]}
 
 
+def _loose_stage(db, pid, ref, notes):
+    """Find the step an AI meant. Exact or partial name first, then the best word overlap; if nothing fits, use the
+    current step (and say so) so the information is kept instead of lost."""
+    stages = _stages_for(db, [pid], detail=True)[pid]
+    try:
+        return resolve_stage(stages, ref)
+    except ServiceError:
+        pass
+    words = lambda t: {w for w in re.findall(r"[a-z0-9]+", str(t).lower()) if len(w) > 2}
+    want = words(ref)
+    scored = sorted(((len(want & words(st["name"])), i) for i, st in enumerate(stages)), reverse=True)
+    if scored and scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return stages[scored[0][1]]
+    cur = get_project(db, pid, log_limit=0).get("current_stage")
+    cur_id = cur.get("id") if isinstance(cur, dict) else None
+    pick = next((st for st in stages if st["id"] == cur_id), stages[0])
+    if ref:
+        notes.append(f'Step "{ref}" not found, used the current step "{pick["name"]}"')
+    return pick
+
+
 def _status_one(db, item, source):
     if not isinstance(item, dict):
         return {"project": "", "warnings": ["Each entry must be an object"], "changes": []}
@@ -1008,7 +1029,7 @@ def _status_one(db, item, source):
             continue
 
         def add_note(n=item_note):
-            stage = resolve_stage(_stages_for(db, [pid], detail=True)[pid], n.get("stage"))
+            stage = _loose_stage(db, pid, n.get("stage"), res["warnings"])
             if str(n.get("note", "")).strip() and str(n["note"]).strip() not in (stage.get("notes") or ""):
                 set_stage_notes(db, pid, stage["name"], n["note"], source, append=True)
 
@@ -1018,7 +1039,7 @@ def _status_one(db, item, source):
             continue
 
         def add_new(t=t):
-            stage = resolve_stage(_stages_for(db, [pid], detail=True)[pid], t.get("stage"))
+            stage = _loose_stage(db, pid, t.get("stage"), res["warnings"])
             text = str(t.get("text") or t.get("task") or "").strip()
             if text.lower() not in {x["text"].lower() for x in stage["tasks"]}:
                 add_task(db, pid, stage["name"], text, source)
@@ -1030,9 +1051,7 @@ def _status_one(db, item, source):
                 tid = find_task(db, pid, text)
             except NotFound:
                 # Work the tracker never had a task for: record it as a finished task on the current step.
-                proj = get_project(db, pid, log_limit=0)
-                cur = proj.get("current_stage")
-                stage_ref = item.get("current_stage") or (cur["name"] if isinstance(cur, dict) else cur)
+                stage_ref = _loose_stage(db, pid, item.get("current_stage"), res["warnings"])["name"]
                 add_task(db, pid, stage_ref, str(text).strip(), source)
                 update_task(db, pid, find_task(db, pid, str(text).strip()), done=True, source=source)
                 res["changes"].append(f'added finished task "{str(text).strip()}"')

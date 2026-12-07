@@ -65,3 +65,17 @@ def test_unknown_done_task_is_recorded_as_a_finished_task(ui):
     pid = [x for x in (p["projects"] if isinstance(p, dict) else p) if x["name"] == "Prex"][0]["id"]
     tasks = ui.get(f"/ui/projects/{pid}").get_json()["stages"][0]["tasks"]
     assert {t["text"]: t["done"] for t in tasks} == {"One": True, "Fix three-dot menus": True}
+
+
+def test_unknown_step_names_fall_back_to_a_close_or_current_step(ui):
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Prex", "stages": ["Library cleanup tools", "YouTube Music connection", "Later"], "current_stage": "YouTube Music connection"}]})
+    r = ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Prex",
+        "new_tasks": [{"stage": "Cleanup of the library", "text": "A"}, {"stage": "Totally unrelated", "text": "B"}],
+        "step_notes": [{"stage": "youtube", "note": "N"}]}]}).get_json()["results"][0]
+    assert any("Totally unrelated" in w and "YouTube Music connection" in w for w in r["warnings"])
+    assert not any("Cleanup of the library" in w for w in r["warnings"])
+    pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Prex"][0]["id"]
+    st = {s["name"]: s for s in ui.get(f"/ui/projects/{pid}").get_json()["stages"]}
+    assert [t["text"] for t in st["Library cleanup tools"]["tasks"]] == ["A"]
+    assert [t["text"] for t in st["YouTube Music connection"]["tasks"]] == ["B"]
+    assert "N" in st["YouTube Music connection"]["notes"]
