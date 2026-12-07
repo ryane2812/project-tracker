@@ -587,7 +587,6 @@ def move_stage(db, pid, stage_ref, position, source="web"):
     return get_project(db, pid)
 
 
-MAX_TASKS = 100
 
 
 def _stage_of(db, pid, stage_ref):
@@ -617,8 +616,6 @@ def add_task(db, pid, stage_ref, text, source="web"):
     target = _stage_of(db, pid, stage_ref)
     text = _text(text, "task", 500, required=True).strip()
     count = db.execute("SELECT COUNT(*) FROM stage_tasks WHERE stage_id=?", (target["id"],)).fetchone()[0]
-    if count >= MAX_TASKS:
-        raise Invalid(f"a step can have at most {MAX_TASKS} tasks")
     db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,0,?)", (target["id"], text, count))
     _touch(db, pid, fields=True)
     db.commit()
@@ -872,7 +869,7 @@ def _import_stage_details(db, project, raw_stages, replace=False):
         if replace:
             db.execute("DELETE FROM stage_tasks WHERE stage_id=?", (sid,))
         tasks = raw.get("tasks") if isinstance(raw.get("tasks"), list) else []
-        for i, t in enumerate(tasks[:MAX_TASKS]):
+        for i, t in enumerate(tasks):
             text = t.get("text") if isinstance(t, dict) else t
             if isinstance(text, str) and text.strip():
                 done = bool(t.get("done")) if isinstance(t, dict) else False
