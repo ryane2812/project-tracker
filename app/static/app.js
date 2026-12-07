@@ -7,6 +7,14 @@ const state = {
   conv: null, convs: [], chatBusy: false,
 };
 
+// Let a textarea grow to fit all its text (no fixed height, no inner scrolling).
+function grow(el) {
+  const fit = () => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; };
+  el.addEventListener('input', fit);
+  if (window.ResizeObserver) new ResizeObserver(() => { if (el.scrollHeight && Math.abs(el.scrollHeight + 2 - el.offsetHeight) > 3) fit(); }).observe(el);
+  setTimeout(fit, 0);
+}
+
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -393,6 +401,7 @@ function stepList(p) {
         try { state.detail = await api('PATCH', `/projects/${p.id}/stages/${s.id}`, { notes: e.target.value }); }
         catch (err) { fail(err); }
       } }, s.notes || '');
+    grow(notes);
     const card = h('div', { class: 'stepcard ' + kind, role: 'listitem', 'data-current': cur ? '1' : null },
       h('div', { class: 'stepbox' },
         h('div', { class: 'step-label' }, `STEP ${String(i + 1).padStart(2, '0')}`),
