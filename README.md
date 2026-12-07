@@ -23,7 +23,7 @@ The full requirements are in [SPEC.md](SPEC.md).
    - `API_TOKEN` and `LINKWARDEN_TOKEN` (tokens live **only** here; the app never stores or shows them),
    - `LINKWARDEN_URL`, `OLLAMA_URL`, `OLLAMA_MODEL` (starting values; the URLs and model can be changed later in Settings),
    - `APPDATA_PATH` if you do not want `/mnt/user/appdata/project-tracker`.
-3. Deploy. To update later, press **Update** in Dockge. Open `http://<server>:8080` on your LAN, or over Tailscale.
+3. Deploy. Watchtower updates it automatically (the compose file carries its label); **Update** in Dockge does it instantly. Open `http://<server>:8080` on your LAN, or over Tailscale.
 4. Open **Settings** to check that both tokens show as "set".
 
 Do not port-forward this app or put it behind a public reverse proxy. The web app has no login on purpose; it relies on being reachable only from your LAN and Tailscale.

@@ -1,12 +1,15 @@
 # Project Tracker: Dockge / Docker Compose stack.
 # Create a Dockge stack with this file and set the values below in the stack's .env (see .env.example).
-# The image is built by GitHub on every push to main; Dockge's "Update" button pulls the latest one.
+# The image is built by GitHub on every push to main. Watchtower (the label below) pulls it automatically;
+# Dockge's "Update" button still works for an instant manual update.
 services:
   project-tracker:
     image: ghcr.io/ryane2812/project-tracker:latest
     pull_policy: always
     container_name: project-tracker
     restart: unless-stopped
+    labels:
+      - com.centurylinklabs.watchtower.enable=true   # Watchtower auto-updates this the same as the other apps
     user: "99:100"                      # Unraid nobody:users
     ports:
       - "${PORT:-8080}:8080"            # LAN / Tailscale only. Do not port-forward this.
