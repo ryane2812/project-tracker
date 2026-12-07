@@ -527,7 +527,39 @@ async function showSettings() {
       h('input', { type: 'file', accept: 'application/json,.json', id: 's-import', 'aria-label': 'Choose a JSON file to import' }),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('input', { type: 'checkbox', id: 's-overwrite' }),
         h('label', { for: 's-overwrite', style: 'margin:0;font-weight:400' }, 'Replace projects that already exist (their steps, notes and tasks come from the file; the activity log is kept)')),
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))));
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))),
+    h('div', { class: 'panel pad' }, h('h2', {}, 'Status updates from your AIs'),
+      h('p', { class: 'small muted' }, 'Give any AI the instructions once (Claude Project instructions, an Open WebUI knowledge collection, ...). When you say "update the tracker" it replies with a block of JSON; paste it below. It only adds and moves forward: it never deletes or rewrites anything.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
+        h('button', { class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
+      h('label', { for: 's-status', style: 'margin-top:10px' }, 'Paste the AI\'s status update'),
+      h('textarea', { id: 's-status', style: 'width:100%;min-height:120px', placeholder: '{ "status_updates": [ ... ] }' }),
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn primary', onclick: applyStatus }, 'Apply update'))));
+}
+
+async function copyText(title, text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into your AI.'); return; } catch (_) { /* needs https; show it instead */ }
+  const area = h('textarea', { readonly: true, style: 'width:100%;min-height:260px' }, text);
+  await modal({ title, body: h('div', {}, h('p', { class: 'small muted' }, 'Select all and copy (the browser blocks the copy button on plain http).'), area), ok: 'Close' });
+}
+
+async function applyStatus() {
+  const box = $('#s-status');
+  let raw = box.value.trim();
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenced) raw = fenced[1].trim();
+  let data;
+  try { data = JSON.parse(raw); } catch (_) { toast('That is not valid JSON. Paste exactly what the AI gave you.'); return; }
+  try {
+    const r = await api('POST', '/status', data);
+    const body = h('div', {}, r.results.map((x) => h('div', { style: 'margin-bottom:10px' },
+      h('strong', {}, x.project || '(no name)'),
+      x.changes.length ? h('div', { class: 'small' }, (x.created ? '' : 'Updated: ') + x.changes.join(', ')) : null,
+      ...x.warnings.map((w) => h('div', { class: 'small', style: 'color:var(--danger)' }, '⚠ ' + w)))));
+    await modal({ title: 'Status applied', body, ok: 'OK' });
+    box.value = '';
+  } catch (e) { fail(e); }
 }
 
 async function importFile() {

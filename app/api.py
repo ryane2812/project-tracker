@@ -7,6 +7,7 @@ The same route table is mounted twice:
            (deleting a project, settings, export, chat).
 """
 import hmac
+import os
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -173,6 +174,10 @@ def make_blueprint(name, source, is_api):
     def lw_tags():
         return jsonify(tags=links.client_for(db()).tags())
 
+    @bp.post("/status")
+    def status_update():
+        return jsonify(service.apply_status(db(), request.get_json(silent=True), source))
+
     if is_api:
         return bp
 
@@ -210,6 +215,16 @@ def make_blueprint(name, source, is_api):
         if not isinstance(data, (dict, list)):
             raise service.Invalid("The file is not valid JSON")
         return jsonify(service.import_projects(db(), data, overwrite=request.args.get('overwrite') in ('1', 'true', 'yes')))
+
+    @bp.get("/ai-instructions")
+    def ai_instructions():
+        path = os.path.join(os.path.dirname(__file__), "ai_instructions.md")
+        with open(path, encoding="utf-8") as fh:
+            return jsonify(text=fh.read())
+
+    @bp.get("/ai-context")
+    def ai_context():
+        return jsonify(text=service.ai_context(db()))
 
     @bp.post("/stt")
     def speech_to_text():
@@ -264,6 +279,7 @@ OPENAPI_ROUTES = [
     ("delete", "/projects/{id}/stages/{stage_id}", "Remove a stage (a project keeps at least one)"),
     ("post", "/projects/{id}/stages/{stage_id}/tasks", "Add a checklist task to a step (text)"),
     ("patch", "/projects/{id}/tasks/{task_id}", "Tick or untick a task (done) or reword it (text)"),
+    ("post", "/status", "Apply status updates written by an AI: {status_updates:[{project, summary, current_stage, next_step, done, new_tasks, step_notes, new_steps, tags}]}. Only adds."),
     ("post", "/projects/{id}/current-stage", "Set the current stage (stage name, 1-based number, or stage_id)"),
     ("get", "/projects/{id}/log", "Read log entries (newest first)"),
     ("post", "/projects/{id}/log", "Append a log entry (text)"),

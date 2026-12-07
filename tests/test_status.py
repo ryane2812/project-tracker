@@ -1,0 +1,56 @@
+from conftest import make
+
+
+def tracker(ui, **kw):
+    p = make(ui, "Oven range", stages=["Demo", "Wire", "Drywall"])
+    wire = next(s["id"] for s in p["stages"] if s["name"] == "Wire")
+    ui.open_ui("POST", f"/projects/{p['id']}/stages/{wire}/tasks", json={"text": "Buy 8 gauge wire"})
+    return p
+
+
+def apply(ui, payload):
+    r = ui.open_ui("POST", "/status", json=payload)
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["results"][0]
+
+
+def test_status_update_moves_forward_without_removing(ui):
+    p = tracker(ui)
+    res = apply(ui, {"status_updates": [{
+        "project": "oven RANGE", "summary": "Wall is open, exhaust box located.", "current_stage": "Wire", "next_step": "Run the 8 wire",
+        "done": ["buy 8 gauge"], "new_tasks": [{"stage": "Wire", "text": "Install 50 amp receptacle"}, {"stage": "Wire", "text": "buy 8 gauge wire"}],
+        "step_notes": [{"stage": "Wire", "note": "Box is 5 in up from the exhaust"}], "new_steps": [{"name": "Inspection", "tasks": ["Call inspector"]}], "tags": ["Kitchen"]}]})
+    assert not res["warnings"], res
+    got = ui.open_ui("GET", f"/projects/{p['id']}").get_json()
+    wire = next(s for s in got["stages"] if s["name"] == "Wire")
+    assert got["current_stage"]["name"] == "Wire" and got["next_step"] == "Run the 8 wire" and "Kitchen" in got["tags"]
+    assert [(t["text"], t["done"]) for t in wire["tasks"]] == [("Buy 8 gauge wire", True), ("Install 50 amp receptacle", False)]  # no duplicate
+    assert "5 in up" in wire["notes"] and got["stages"][-1]["name"] == "Inspection"
+    assert any(e["text"] == "Status: Wall is open, exhaust box located." for e in got["log"])
+
+
+def test_unknown_project_is_reported_or_created_when_stages_given(ui):
+    res = apply(ui, {"status_updates": [{"project": "Nope", "summary": "x"}]})
+    assert res["warnings"] and not res.get("created")
+    res = apply(ui, {"status_updates": [{"project": "Shed", "stages": ["Plan", {"name": "Build", "tasks": ["Pour slab"]}], "current_stage": "Build", "summary": "Started."}]})
+    assert res["created"]
+    shed = next(p for p in ui.open_ui("GET", "/projects").get_json()["projects"] if p["name"] == "Shed")
+    full = ui.open_ui("GET", f"/projects/{shed['id']}").get_json()
+    assert full["current_stage"]["name"] == "Build" and full["stages"][1]["tasks"][0]["text"] == "Pour slab"
+
+
+def test_bad_names_become_warnings_not_failures(ui):
+    tracker(ui)
+    res = apply(ui, {"status_updates": [{"project": "Oven range", "current_stage": "Plumbing", "done": ["no such task"], "summary": "ok"}]})
+    assert len(res["warnings"]) == 2 and "log entry" in res["changes"]
+
+
+def test_status_via_api_needs_token_and_context_lists_names(api, ui):
+    tracker(ui)
+    assert api.post("/api/v1/status", json={"status_updates": [{"project": "Oven range", "summary": "hi"}]}).status_code == 401
+    r = api.open_api("POST", "/status", json={"status_updates": [{"project": "Oven range", "summary": "hi"}]})
+    assert r.status_code == 200
+    ctx = ui.open_ui("GET", "/ai-context").get_json()["text"]
+    assert "## Oven range" in ctx and "[ ] Buy 8 gauge wire" in ctx
+    assert "status_updates" in ui.open_ui("GET", "/ai-instructions").get_json()["text"]
+    assert ui.open_ui("POST", "/status", json={}).status_code == 422

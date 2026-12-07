@@ -75,3 +75,8 @@ The chat's mic button records your voice in the browser and the app sends it to 
 4. Browsers only allow the microphone on a secure page. Open the app over https (for example `tailscale serve --bg 6680` on the server, then use the `https://...ts.net` address) or the mic button will say so.
 
 For a Home Assistant voice assistant later, add the Wyoming containers (`rhasspy/wyoming-whisper` on port 10300, `rhasspy/wyoming-piper` on 10200 and `rhasspy/wyoming-openwakeword` on 10400); Home Assistant talks to those, while this app and Open WebUI use Speaches.
+
+
+## Status updates from other AIs
+
+Settings has a "Status updates from your AIs" box. Copy the AI instructions (`app/ai_instructions.md`) into any assistant once (a Claude Project's instructions, an Open WebUI knowledge collection, and so on). When you say "update the tracker", it answers with a JSON block; paste that into Settings and press Apply. "Copy my project list" gives the AI your exact project, step and task names so it can match them. The same update can be sent to `POST /api/v1/status` with the bearer token (for Home Assistant or an agent). Updates only add things and move forward: log entry, current step, next step, new tasks, step notes, new steps, ticked tasks and tags. They never delete or rewrite, and an unknown project is only created when the update includes its steps.

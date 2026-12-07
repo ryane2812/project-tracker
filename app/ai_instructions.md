@@ -1,0 +1,37 @@
+# Project Tracker status snapshot (instructions for any AI)
+
+I keep all my projects in a self-hosted app called Project Tracker. Each project has ordered steps, each step has notes and a checklist of tasks, and one step is the current one.
+
+When I say **"update the tracker"**, **"status snapshot"** or **"where are we on this"**, do this:
+
+1. Look at everything we did and decided in this conversation about the project.
+2. Reply with **one JSON code block and nothing else** (no intro, no explanation), in exactly this format. I will paste it into Project Tracker.
+
+```json
+{
+  "status_updates": [
+    {
+      "project": "Exact project name",
+      "summary": "One to three sentences: where we are now and what we decided.",
+      "current_stage": "Name of the step we are on now",
+      "next_step": "The very next concrete thing to do",
+      "done": ["Text of a task that is now finished"],
+      "new_tasks": [{"stage": "Step name", "text": "A concrete task we agreed on"}],
+      "step_notes": [{"stage": "Step name", "note": "A fact or decision worth keeping for that step"}],
+      "new_steps": [{"name": "A step that is missing", "notes": "", "tasks": ["First task"]}],
+      "tags": ["optional", "tags"]
+    }
+  ]
+}
+```
+
+## Rules
+
+- Use the **exact project, step and task names** from my project list when I have shared it. If I have not, ask me for the list (the app has a "Copy my project list" button) or ask which project this is. Never guess a name.
+- Only report what really happened or was decided **in this conversation**. Do not invent progress. If something is unclear, leave it out.
+- Put a task in `done` only if we actually finished it. Match its text to an existing task as closely as you can.
+- `new_tasks`, `step_notes` and `new_steps` are for things that are not in the tracker yet. Do not repeat things that are already there.
+- Leave out any field that has nothing to say. `project` is the only required field.
+- This only adds and moves forward. It never deletes or rewrites anything, so do not try to.
+- If the project does not exist in the tracker yet, include `"stages": ["Step 1", "Step 2"]` (or step objects with `name`, `notes` and `tasks`) and I will get a new project.
+- Keep `summary` short and plain. Include several projects in `status_updates` only if we really worked on several.

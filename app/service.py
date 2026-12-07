@@ -927,3 +927,130 @@ def import_projects(db, data, overwrite=False):
     skipped.reverse()
     updated.reverse()
     return {"created": created, "updated": updated, "skipped": skipped}
+
+
+# ---------------------------------------------------------------- status updates
+
+def apply_status(db, data, source="web"):
+    """Apply "where we are" summaries written by an AI (or a person). Only adds and moves forward:
+    nothing is removed and no notes are replaced. Unknown projects are created only when stages are given."""
+    items = data if isinstance(data, list) else (data.get("status_updates") or data.get("projects")) if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        raise Invalid('Send {"status_updates": [ ... ]} with at least one project')
+    if len(items) > 100:
+        raise Invalid("At most 100 projects per update")
+    return {"results": [_status_one(db, item, source) for item in items]}
+
+
+def _status_one(db, item, source):
+    if not isinstance(item, dict):
+        return {"project": "", "warnings": ["Each entry must be an object"], "changes": []}
+    name = str(item.get("project") or item.get("name") or "").strip()
+    res = {"project": name, "created": False, "changes": [], "warnings": []}
+    if not name:
+        res["warnings"].append("An entry has no project name")
+        return res
+    row = db.execute("SELECT id FROM projects WHERE archived=0 AND lower(name)=lower(?)", (name,)).fetchone()
+    if row is None:
+        raw_stages = item.get("stages")
+        if not isinstance(raw_stages, list) or not raw_stages:
+            res["warnings"].append("No project with that name (add a \"stages\" list to create it)")
+            return res
+        names = [(s.get("name") if isinstance(s, dict) else s) for s in raw_stages]
+        payload = {"name": name, "stages": names, "tags": item.get("tags") or [], "next_step": item.get("next_step") or "", "notes": item.get("notes") or ""}
+        if item.get("current_stage"):
+            payload["current_stage"] = item["current_stage"]
+        try:
+            project = create_project(db, payload, source)
+            _import_stage_details(db, project, raw_stages)
+            if item.get("summary"):
+                add_log(db, project["id"], "Status: " + str(item["summary"]).strip(), source)
+            db.commit()
+        except ServiceError as exc:
+            res["warnings"].append(str(exc))
+            return res
+        res.update(id=project["id"], created=True)
+        res["changes"].append("created the project")
+        return res
+    pid = row["id"]
+    res["id"] = pid
+
+    def attempt(label, fn):
+        try:
+            fn()
+            res["changes"].append(label)
+        except ServiceError as exc:
+            res["warnings"].append(f"{label}: {exc}")
+
+    if item.get("tags"):
+        tags = item["tags"]
+        have = get_project(db, pid, log_limit=0)["tags"]
+        attempt("tags", lambda: update_project(db, pid, {"tags": have + [t for t in tags if str(t).lower() not in {x.lower() for x in have}]}, source))
+    if item.get("next_step"):
+        attempt("next step", lambda: update_project(db, pid, {"next_step": item["next_step"]}, source))
+    for step in item.get("new_steps") or []:
+        sname = (step.get("name") if isinstance(step, dict) else step) or ""
+        stages = _stages_for(db, [pid])[pid]
+        if not str(sname).strip() or any(s["name"].lower() == str(sname).strip().lower() for s in stages):
+            continue
+
+        def add_step(step=step, sname=sname):
+            insert_stage(db, pid, sname, None, source)
+            if isinstance(step, dict):
+                if (step.get("notes") or "").strip():
+                    set_stage_notes(db, pid, sname, step["notes"], source)
+                for t in step.get("tasks") or []:
+                    add_task(db, pid, sname, t, source)
+
+        attempt(f'new step "{sname}"', add_step)
+    for item_note in item.get("step_notes") or []:
+        if not isinstance(item_note, dict):
+            continue
+
+        def add_note(n=item_note):
+            stage = resolve_stage(_stages_for(db, [pid], detail=True)[pid], n.get("stage"))
+            if str(n.get("note", "")).strip() and str(n["note"]).strip() not in (stage.get("notes") or ""):
+                set_stage_notes(db, pid, stage["name"], n["note"], source, append=True)
+
+        attempt(f'note on {item_note.get("stage")}', add_note)
+    for t in item.get("new_tasks") or []:
+        if not isinstance(t, dict):
+            continue
+
+        def add_new(t=t):
+            stage = resolve_stage(_stages_for(db, [pid], detail=True)[pid], t.get("stage"))
+            text = str(t.get("text") or t.get("task") or "").strip()
+            if text.lower() not in {x["text"].lower() for x in stage["tasks"]}:
+                add_task(db, pid, stage["name"], text, source)
+
+        attempt(f'task on {t.get("stage")}', add_new)
+    for text in item.get("done") or []:
+        def tick(text=text):
+            tid = find_task(db, pid, text)
+            if not _task_row(db, pid, tid)["done"]:
+                update_task(db, pid, tid, done=True, source=source)
+
+        attempt(f'ticked "{text}"', tick)
+    if item.get("current_stage"):
+        attempt("current step", lambda: set_current_stage(db, pid, item["current_stage"], source))
+    if item.get("summary"):
+        attempt("log entry", lambda: add_log(db, pid, "Status: " + str(item["summary"]).strip(), source))
+    return res
+
+
+def ai_context(db):
+    """Plain text list of projects, steps and tasks that an AI can use to match names exactly."""
+    out = ["# Current projects in Project Tracker (use these exact names)", ""]
+    for p in list_projects(db, limit=500)["projects"]:
+        full = get_project(db, p["id"], log_limit=0)
+        out.append(f'## {full["name"]}' + (" (ongoing)" if full.get("ongoing") else ""))
+        cur = full["current_stage"]["name"] if full["current_stage"] else ""
+        if full.get("next_step"):
+            out.append(f'Next step: {full["next_step"]}')
+        for st in full["stages"]:
+            mark = " <- current" if st["name"] == cur else ""
+            out.append(f'- Step: {st["name"]}{mark}')
+            for t in st["tasks"]:
+                out.append(f'    [{"x" if t["done"] else " "}] {t["text"]}')
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
