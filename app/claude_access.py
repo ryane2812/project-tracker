@@ -20,7 +20,7 @@ UPDATE_SCHEMA = {
     "type": "object",
     "description": "One status entry, the same JSON as the Tasker AI instructions. `project` is required. To create a "
                    "project include `stages` (each with tasks and notes) and an `overview`. To update, use done, new_tasks, "
-                   "step_notes, new_steps (with `after`), current_stage, next_step, summary, overview, tags.",
+                   "step_notes, new_steps (with `after`), current_stage, next_step, summary, overview, tags, logo, links.",
     "properties": {
         "project": {"type": "string"},
         "overview": {"type": "string"},
@@ -33,6 +33,8 @@ UPDATE_SCHEMA = {
         "step_notes": {"type": "array", "items": {"type": "object"}},
         "new_steps": {"type": "array", "items": {}},
         "tags": {"type": "array", "items": {"type": "string"}},
+        "logo": {"type": "string", "description": "Address (https://...) of an image to use as the project logo, for example the app's own icon."},
+        "links": {"type": "array", "description": "Web addresses to add to the project, for example where the app runs. Added only, never removed.", "items": {"type": "object", "properties": {"label": {"type": "string"}, "url": {"type": "string"}}, "required": ["url"]}},
     },
     "required": ["project"],
 }

@@ -75,7 +75,7 @@ def create_app(config=None):
         if resp.mimetype == "text/html":
             resp.headers.setdefault(
                 "Content-Security-Policy",
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; frame-ancestors 'none'",
             )
         return resp
 

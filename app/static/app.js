@@ -190,7 +190,7 @@ function tableView() {
           h('button', { 'aria-label': `Move ${p.name} up`, onclick: () => moveBy(p.id, -1) }, '▲'),
           h('button', { 'aria-label': `Move ${p.name} down`, onclick: () => moveBy(p.id, 1) }, '▼'))
         : h('span', {}),
-      h('a', { class: 'name', href: '#/p/' + p.id }, p.name),
+      h('a', { class: 'name', href: '#/p/' + p.id }, logoImg(p, 22), p.name),
       h('span', { class: 'muted' }, p.tags.join(', ')),
       h('span', { class: 'stagecol' }, p.current_stage ? p.current_stage.name : ''),
       h('span', { class: 'prog' }, h('span', { class: 'bar' }, h('span', { style: `width:${Math.round(100 * p.stage_number / p.stage_count)}%` })),
@@ -219,7 +219,7 @@ function cardView() {
   return h('div', { class: 'cards' }, sortedRows().map((p) => {
     const cur = p.stage_number - 1;
     return h('div', { class: 'cardp' },
-      h('div', { class: 't' }, h('a', { class: 'name', href: '#/p/' + p.id }, p.name),
+      h('div', { class: 't' }, h('a', { class: 'name', href: '#/p/' + p.id }, logoImg(p, 28), p.name),
         p.ongoing ? h('span', { class: 'pill Ongoing' }, 'Ongoing') : null),
       h('div', { class: 'small muted' }, p.tags.join(', ')),
       h('div', { class: 'segs' }, p.stages.map((s, i) => h('button', {
@@ -299,6 +299,7 @@ function drawDetail() {
     h('p', {}, h('a', { href: '#/' }, '← All projects')),
     h('div', { class: 'panel strip' },
       h('div', { class: 'strip-row' },
+        h('button', { class: 'logobtn', title: p.logo ? 'Change the logo' : 'Add a logo', 'aria-label': 'Project logo', onclick: chooseLogo }, p.logo ? logoImg(p, 40) : '＋'),
         name, tags, date,
         h('span', { class: 'row nowrap' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing')),
         h('span', { class: 'row nowrap', title: 'Let Claude see and update this project through the Claude connector' }, access, h('label', { for: 'd-claude', style: 'margin:0' }, 'Claude can edit')),
@@ -322,7 +323,8 @@ function drawDetail() {
           h('form', { class: 'row', onsubmit: addLog },
             h('input', { type: 'text', id: 'logtext', placeholder: 'What did you do?', 'aria-label': 'New log entry', style: 'flex:1;min-width:0' }),
             h('button', { class: 'btn primary' }, 'Add')), logbox),
-        h('div', { class: 'panel pad' }, h('h2', {}, 'Links (Linkwarden)'), linkbox))));
+        linksPanel(p),
+        h('div', { class: 'panel pad' }, h('h2', {}, 'Linkwarden'), linkbox))));
   refreshLog();
   loadLinks(linkbox);
   const here = document.querySelector('.stepcard[data-current]');
@@ -433,6 +435,66 @@ function stepList(p) {
       i < n - 1 ? h('span', { class: 'arrow', 'aria-hidden': 'true' }, '➜') : null));
   });
   return line;
+}
+
+/* ------------------------------------------------------ logo and links */
+function logoImg(p, size) {
+  return p.logo ? h('img', { class: 'plogo', src: p.logo, alt: '', width: size, height: size, loading: 'lazy', onerror: (e) => e.target.remove() }) : null;
+}
+
+function shrinkImage(file, max = 128) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file is not an image I can read')); };
+    img.src = url;
+  });
+}
+
+async function chooseLogo() {
+  const p = state.detail;
+  let picked = null;
+  const file = h('input', { type: 'file', accept: 'image/*', onchange: async (e) => {
+    try { picked = await shrinkImage(e.target.files[0]); addr.value = ''; preview.replaceChildren(h('img', { class: 'plogo', src: picked, width: 64, height: 64, alt: '' })); }
+    catch (err) { fail(err); }
+  } });
+  const addr = h('input', { type: 'text', placeholder: 'https://… address of an image', value: p.logo && !p.logo.startsWith('data:') ? p.logo : '',
+    oninput: () => { picked = null; } });
+  const preview = h('div', { class: 'logoprev' }, p.logo ? h('img', { class: 'plogo', src: p.logo, width: 64, height: 64, alt: '' }) : null);
+  const body = h('div', {}, preview,
+    h('label', {}, 'Upload an image'), file,
+    h('label', {}, 'Or an image address'), addr,
+    p.logo ? h('p', {}, h('button', { class: 'btn sm danger', type: 'button', onclick: () => { picked = ''; addr.value = ''; preview.replaceChildren(); } }, 'Remove the logo')) : null);
+  if (!(await modal({ title: 'Project logo', body, ok: 'Save' }))) return;
+  const logo = picked !== null ? picked : addr.value.trim();
+  if (logo === (p.logo || '')) return;
+  act(() => api('PATCH', '/projects/' + p.id, { logo }));
+}
+
+function linksPanel(p) {
+  const label = h('input', { type: 'text', placeholder: 'Name (optional)', 'aria-label': 'Link name', style: 'flex:1;min-width:120px' });
+  const url = h('input', { type: 'text', placeholder: 'http://192.168.1.90:8020', 'aria-label': 'Link address', style: 'flex:2;min-width:160px' });
+  const save = (links) => act(() => api('PATCH', '/projects/' + p.id, { links }));
+  const rows = (p.links || []).map((l, i) => h('div', { class: 'linkrow' },
+    h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer', title: l.url }, l.label),
+    h('span', { class: 'small muted linkurl' }, l.url),
+    h('button', { class: 'btn sm', 'aria-label': 'Rename ' + l.label, title: 'Rename', onclick: async () => {
+      const inp = h('input', { type: 'text', value: l.label, maxlength: 100 });
+      if (await modal({ title: 'Rename link', body: inp, ok: 'Save' })) save(p.links.map((x, j) => (j === i ? { label: inp.value, url: x.url } : x)));
+    } }, '✎'),
+    h('button', { class: 'btn sm', 'aria-label': 'Remove ' + l.label, title: 'Remove', onclick: () => save(p.links.filter((_, j) => j !== i)) }, '✕')));
+  return h('div', { class: 'panel pad' }, h('h2', {}, 'Links'),
+    rows.length ? h('div', { class: 'links' }, rows) : h('p', { class: 'muted' }, 'No links yet. Add where this runs, its repo or its docs.'),
+    h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); if (url.value.trim()) save([...(p.links || []), { label: label.value, url: url.value }]); } },
+      label, url, h('button', { class: 'btn primary' }, 'Add')));
 }
 
 /* ------------------------------------------------------- Linkwarden */

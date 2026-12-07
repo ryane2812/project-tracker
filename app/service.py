@@ -6,6 +6,7 @@ whole project (`delete_project`) exists only for the web UI.
 import json
 import os
 import re
+from urllib.parse import urlsplit
 import sqlite3
 from datetime import date, datetime, timezone
 
@@ -174,8 +175,88 @@ def _status(ongoing, stages, current_id):
             return "Waiting"
     return "Active"
 
+MAX_LOGO = 400_000
+MAX_URL = 2000
+MAX_LINKS = 100
 
-def _serialize(row, stages, tags):
+
+def _links_for(db, ids):
+    out = {i: [] for i in ids}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for r in db.execute(f"SELECT id, project_id, label, url FROM project_links WHERE project_id IN ({marks}) ORDER BY project_id, position, id", ids):
+            out[r["project_id"]].append({"id": r["id"], "label": r["label"], "url": r["url"]})
+    return out
+
+
+def _clean_url(value):
+    """http(s) address; a bare 192.168.1.90:8020 gets http:// in front."""
+    url = str(value or "").strip()
+    if not url:
+        raise Invalid("a link needs an address")
+    if "://" not in url:
+        url = "http://" + url
+    try:
+        parts = urlsplit(url)
+        host, _port = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    if parts.scheme not in ("http", "https") or not host or not re.fullmatch(r"[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+", host) or re.search(r"\s", url) or len(url) > MAX_URL:
+        raise Invalid(f'"{str(value)[:80]}" is not a web address (it must start with http:// or https://)')
+    return url
+
+
+def _clean_logo(value):
+    """Empty (no logo), an http(s) image address, or a small uploaded image as a data: address."""
+    logo = str(value or "").strip()
+    if not logo:
+        return ""
+    if logo.startswith("data:image/"):
+        if len(logo) > MAX_LOGO:
+            raise Invalid("that logo image is too big (keep it under 400 KB)")
+        return logo
+    return _clean_url(logo)
+
+
+def add_link(db, pid, label, url, source="web"):
+    """Add a link, or relabel it if that address is already there. Returns True when something changed."""
+    url = _clean_url(url)
+    label = _text(label or "", "link label", 100).strip() or (urlsplit(url).netloc or url)
+    key = url.rstrip("/").lower()
+    for r in db.execute("SELECT id, label, url FROM project_links WHERE project_id=?", (pid,)).fetchall():
+        if r["url"].rstrip("/").lower() == key:
+            if label != r["label"] and str(label) != (urlsplit(url).netloc or url):
+                db.execute("UPDATE project_links SET label=? WHERE id=?", (label, r["id"]))
+                _add_log(db, pid, f'Renamed link to "{label}"', source, True)
+                _touch(db, pid, fields=True)
+                return True
+            return False
+    count = db.execute("SELECT COUNT(*) FROM project_links WHERE project_id=?", (pid,)).fetchone()[0]
+    if count >= MAX_LINKS:
+        raise Invalid(f"a project can have at most {MAX_LINKS} links")
+    db.execute("INSERT INTO project_links(project_id, label, url, position) VALUES (?,?,?,?)", (pid, label, url, count))
+    _add_log(db, pid, f'Added link "{label}"', source, True)
+    _touch(db, pid, fields=True)
+    return True
+
+
+def _replace_links(db, pid, links):
+    """Web UI only: the list becomes exactly what is sent."""
+    if not isinstance(links, list):
+        raise Invalid("links must be a list of {label, url}")
+    clean, seen = [], set()
+    for l in links[:MAX_LINKS]:
+        url = _clean_url(l.get("url") if isinstance(l, dict) else l)
+        label = _text((l.get("label") if isinstance(l, dict) else "") or "", "link label", 100).strip() or (urlsplit(url).netloc or url)
+        if url.rstrip("/").lower() not in seen:
+            seen.add(url.rstrip("/").lower())
+            clean.append((label, url))
+    db.execute("DELETE FROM project_links WHERE project_id=?", (pid,))
+    for i, (label, url) in enumerate(clean):
+        db.execute("INSERT INTO project_links(project_id, label, url, position) VALUES (?,?,?,?)", (pid, label, url, i))
+
+
+def _serialize(row, stages, tags, links=()):
     current = next((s for s in stages if s["id"] == row["current_stage_id"]), None)
     index = stages.index(current) if current else 0
     return {
@@ -198,6 +279,8 @@ def _serialize(row, stages, tags):
         ),
         "archived": bool(row["archived"]),
         "ai_access": bool(row["ai_access"]),
+        "logo": row["logo"] or "",
+        "links": list(links),
         "status": _status(bool(row["ongoing"]), stages, row["current_stage_id"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -207,7 +290,7 @@ def _serialize(row, stages, tags):
 
 def get_project(db, pid, log_limit=30):
     row = _row(db, pid)
-    p = _serialize(row, _stages_for(db, [pid], detail=True)[pid], _tags_for(db, [pid])[pid])
+    p = _serialize(row, _stages_for(db, [pid], detail=True)[pid], _tags_for(db, [pid])[pid], _links_for(db, [pid])[pid])
     p["log"] = list_log(db, pid, limit=log_limit)
     return p
 
@@ -246,8 +329,8 @@ def list_projects(db, tag=None, archived=False, q=None, sort="order", limit=100,
         params + [limit, offset],
     ).fetchall()
     ids = [r["id"] for r in rows]
-    stages, tags = _stages_for(db, ids), _tags_for(db, ids)
-    return {"projects": [_serialize(r, stages[r["id"]], tags[r["id"]]) for r in rows], "total": total}
+    stages, tags, links = _stages_for(db, ids), _tags_for(db, ids), _links_for(db, ids)
+    return {"projects": [_serialize(r, stages[r["id"]], tags[r["id"]], links[r["id"]]) for r in rows], "total": total}
 
 
 def list_tags(db):
@@ -399,6 +482,12 @@ def update_project(db, pid, data, source="web"):
     if "notes" in data:
         sets.append("notes=?")
         params.append(_text(data["notes"], "notes"))
+    if "logo" in data:
+        logo = _clean_logo(data["logo"])
+        if logo != (row["logo"] or ""):
+            logs.append("Changed the logo" if logo else "Removed the logo")
+        sets.append("logo=?")
+        params.append(logo)
     if "ai_access" in data:
         access = _bool(data["ai_access"], "ai_access")
         if access != bool(row["ai_access"]):
@@ -428,6 +517,10 @@ def update_project(db, pid, data, source="web"):
             logs.append(f'Linked to Linkwarden {ref["type"]} "{lname}"')
     tags = _clean_tags(data["tags"]) if "tags" in data else None
     archived = _bool(data["archived"], "archived") if "archived" in data else None
+    links = data["links"] if "links" in data else None
+    if links is not None:
+        _replace_links(db, pid, links)
+        logs.append("Edited the links")
     if sets:
         try:
             db.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id=?", params + [pid])
@@ -438,7 +531,7 @@ def update_project(db, pid, data, source="web"):
         _set_tags(db, pid, tags)
     for text in logs:
         _add_log(db, pid, text, source, True)
-    if sets or tags is not None:
+    if sets or tags is not None or links is not None:
         _touch(db, pid, fields=True)
     if archived is not None and archived != bool(row["archived"]):
         _set_archived(db, pid, archived, source)
@@ -967,6 +1060,28 @@ def _loose_stage(db, pid, ref, notes):
     return pick
 
 
+def _logo_and_links(db, pid, item, source, res):
+    """AI updates: a logo address and links are added or changed, never removed."""
+    if str(item.get("logo") or "").strip():
+        try:
+            update_project(db, pid, {"logo": item["logo"]}, source)
+            res["changes"].append("logo")
+        except ServiceError as exc:
+            res["warnings"].append(f"logo: {exc}")
+    raw = item.get("links")
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    for l in raw or []:
+        url = l.get("url") if isinstance(l, dict) else l
+        label = l.get("label") if isinstance(l, dict) else ""
+        try:
+            if add_link(db, pid, label, url, source):
+                res["changes"].append(f'link {label or url}')
+        except ServiceError as exc:
+            res["warnings"].append(f"link: {exc}")
+    db.commit()
+
+
 def _status_one(db, item, source):
     if not isinstance(item, dict):
         return {"project": "", "warnings": ["Each entry must be an object"], "changes": []}
@@ -996,6 +1111,7 @@ def _status_one(db, item, source):
             return res
         res.update(id=project["id"], created=True)
         res["changes"].append("created the project")
+        _logo_and_links(db, project["id"], item, source, res)
         return res
     pid = row["id"]
     res["id"] = pid
@@ -1011,6 +1127,7 @@ def _status_one(db, item, source):
         tags = item["tags"]
         have = get_project(db, pid, log_limit=0)["tags"]
         attempt("tags", lambda: update_project(db, pid, {"tags": have + [t for t in tags if str(t).lower() not in {x.lower() for x in have}]}, source))
+    _logo_and_links(db, pid, item, source, res)
     if str(item.get("overview") or "").strip():
         attempt("overview", lambda: update_project(db, pid, {"notes": str(item["overview"]).strip()}, source))
     if item.get("next_step"):
@@ -1096,6 +1213,12 @@ def ai_context(db, pid=None):
             out.append(f'Overview: {full["notes"].strip()}')
         if full.get("next_step"):
             out.append(f'Next step: {full["next_step"]}')
+        if full.get("logo") and not full["logo"].startswith("data:"):
+            out.append(f'Logo: {full["logo"]}')
+        elif full.get("logo"):
+            out.append("Logo: (an uploaded image)")
+        for l in full.get("links") or []:
+            out.append(f'Link: {l["label"]} - {l["url"]}')
         for st in full["stages"]:
             mark = " <- current" if st["name"] == cur else ""
             out.append(f'- Step: {st["name"]}{mark}')

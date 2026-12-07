@@ -97,6 +97,17 @@ MIGRATIONS = [
     """
     ALTER TABLE projects ADD COLUMN ai_access INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE projects ADD COLUMN logo TEXT NOT NULL DEFAULT '';
+    CREATE TABLE project_links(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      url TEXT NOT NULL,
+      position INTEGER NOT NULL
+    );
+    CREATE INDEX idx_project_links ON project_links(project_id, position);
+    """,
 ]
 
 

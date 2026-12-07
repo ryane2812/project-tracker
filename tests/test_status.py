@@ -116,3 +116,34 @@ def test_overview_is_set_on_create_and_changed_by_update(ui):
     r = ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "overview": "A scanner and bin editor."}]}).get_json()["results"][0]
     assert "overview" in r["changes"] and ui.get(f"/ui/projects/{pid}").get_json()["notes"] == "A scanner and bin editor."
     assert "Overview: A scanner and bin editor." in ui.get(f"/ui/projects/{pid}/ai-pack").get_json()["text"]
+
+
+def test_links_and_logo_by_ai_update(ui):
+    p = tracker(ui)
+    res = apply(ui, {"status_updates": [{"project": "Oven range", "logo": "https://example.com/icon.png",
+        "links": [{"label": "Where it runs", "url": "192.168.1.90:8020"}, {"url": "https://github.com/x/y"}]}]})
+    assert not res["warnings"], res
+    got = ui.open_ui("GET", f"/projects/{p['id']}").get_json()
+    assert got["logo"] == "https://example.com/icon.png"
+    assert [(l["label"], l["url"]) for l in got["links"]] == [("Where it runs", "http://192.168.1.90:8020"), ("github.com", "https://github.com/x/y")]
+    # same address again: no duplicate, but a new label is kept
+    apply(ui, {"status_updates": [{"project": "Oven range", "links": [{"label": "Prex", "url": "http://192.168.1.90:8020/"}]}]})
+    got = ui.open_ui("GET", f"/projects/{p['id']}").get_json()
+    assert [l["label"] for l in got["links"]] == ["Prex", "github.com"]
+    assert "Link: Prex - http://192.168.1.90:8020" in ui.open_ui("GET", f"/projects/{p['id']}/ai-pack").get_json()["text"]
+
+
+def test_links_and_logo_on_creation_and_bad_values(ui):
+    res = apply(ui, {"status_updates": [{"project": "Prex", "stages": ["Idea"], "links": ["http://tower:8020", "javascript:alert(1)"], "logo": "not a url"}]})
+    assert res["created"] and len(res["warnings"]) == 2
+    got = ui.open_ui("GET", f"/projects/{res['id']}").get_json()
+    assert [l["url"] for l in got["links"]] == ["http://tower:8020"] and got["logo"] == ""
+
+
+def test_ui_can_replace_links_and_set_uploaded_logo(ui):
+    p = tracker(ui)
+    r = ui.open_ui("PATCH", f"/projects/{p['id']}", json={"logo": "data:image/png;base64,AAAA", "links": [{"label": "A", "url": "https://a.test"}]})
+    got = r.get_json()
+    assert got["logo"].startswith("data:image/png") and got["links"][0]["label"] == "A"
+    got = ui.open_ui("PATCH", f"/projects/{p['id']}", json={"links": [], "logo": ""}).get_json()
+    assert got["links"] == [] and got["logo"] == ""

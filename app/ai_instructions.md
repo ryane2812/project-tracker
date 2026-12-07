@@ -34,6 +34,8 @@ When I ask for either one, do this:
       "new_tasks": [{"stage": "Step name", "text": "A concrete task we agreed on"}],
       "step_notes": [{"stage": "Step name", "note": "A fact or decision worth keeping for that step"}],
       "new_steps": [{"name": "A step that is missing", "after": "Name of the step it follows", "notes": "", "tasks": ["First task"]}],
+      "logo": "https://… address of an image, only if I asked for one or you know the app's real icon address",
+      "links": [{"label": "Where it runs", "url": "http://192.168.1.90:8020"}],
       "tags": ["optional", "tags"]
     }
   ]
@@ -46,6 +48,7 @@ When I ask for either one, do this:
 - Only report what really happened or was decided **in this conversation**. Do not invent progress. If something is unclear, leave it out.
 - Put a task in `done` only if we actually finished it. Match its text to an existing task as closely as you can. If it is finished work that has no task yet, still list it in `done`: it is added as a finished task.
 - `new_tasks`, `step_notes` and `new_steps` are for things that are not in the tracker yet. Do not repeat things that are already there.
+- `links` are web addresses worth keeping for the project (where the app runs, its repo, docs). Always add the app's own address when you know it. `logo` is an image address; never invent one. Both only add or change, never remove.
 - Leave out any field that has nothing to say. `project` is the only required field.
 - This only adds and moves forward. It never deletes or rewrites anything, so do not try to.
 - If the project does not exist in the tracker yet, include `"stages": ["Step 1", "Step 2"]` (or step objects with `name`, `notes` and `tasks`) and I will get a new project.

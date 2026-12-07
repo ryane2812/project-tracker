@@ -148,3 +148,12 @@ dialog{background:var(--card);color:var(--ink)}
 .check label{margin:0;font-size:14px;font-weight:400;color:var(--ink);line-height:1.4}
 @media (max-width:480px){.settings-grid{grid-template-columns:minmax(0,1fr)}}
 .hint+.row,.hint+input[type=file]{margin-top:12px}.settings-grid h3+.row{margin-top:10px}
+
+.plogo{object-fit:contain;border-radius:6px;vertical-align:middle;margin-right:8px;background:var(--card2)}
+.logobtn{width:48px;height:48px;flex:none;display:grid;place-items:center;border:1px dashed var(--line2);border-radius:10px;background:var(--field);color:var(--muted);font-size:20px;cursor:pointer;padding:0}
+.logobtn .plogo{margin:0}
+.logoprev{min-height:64px;margin-bottom:6px}
+.links{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.linkrow{display:flex;align-items:center;gap:8px;min-width:0}
+.linkrow a{font-weight:600;white-space:nowrap}
+.linkrow .linkurl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
