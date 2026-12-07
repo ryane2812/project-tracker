@@ -97,7 +97,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .row.nowrap{flex-wrap:nowrap}
 label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .timeline{display:flex;align-items:stretch;overflow-x:auto;scroll-snap-type:x proximity;padding:6px 4px 14px;margin:0 -4px}
-.stepcard{flex:1 1 0;min-width:190px;display:flex;flex-direction:column;gap:0;scroll-snap-align:start}
+.stepcard{flex:1 1 0;min-width:300px;display:flex;flex-direction:column;gap:0;scroll-snap-align:start}
 .stepbox{flex:1;background:var(--card);border:2px solid var(--c);border-radius:22px;padding:14px 14px 10px;box-shadow:4px 5px 0 var(--shadow);display:flex;flex-direction:column;gap:6px}
 .stepcard.current .stepbox{box-shadow:4px 5px 0 var(--c)}
 .stepcard.done .stepbox{background:var(--card2)}
@@ -116,7 +116,7 @@ label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .plusdot:hover,.plusdot:focus{border-color:var(--accent);color:var(--accent)}
 .tasks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:0}
 .tasks li{display:flex;align-items:flex-start;gap:6px;min-height:36px;padding-top:6px}
-.tasks li label{flex:1;min-width:0;margin:0;font-weight:400;word-wrap:break-word;font-size:14px;padding-top:2px}
+.tasks li label{flex:1;min-width:0;margin:0;font-weight:400;overflow-wrap:break-word;font-size:14px;padding-top:2px}
 .tasks li.done label{text-decoration:line-through;color:var(--muted)}
 .tasks input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--c);margin:2px 0 0}
 .mini.plain{border-left:0;min-height:32px;min-width:28px}
