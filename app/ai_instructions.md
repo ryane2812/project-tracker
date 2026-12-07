@@ -2,6 +2,15 @@
 
 I keep all my projects in a self-hosted app called Tasker (my project tracker). Each project has ordered steps, each step has notes and a checklist of tasks, and one step is the current one.
 
+## If you have Tasker tools
+
+If you can call the Tasker tools (`list_projects`, `get_project`, `tasker_update`), **use them instead of printing JSON**. Do the work directly and tell me in one short line what you changed.
+
+- For a **brand new tasker**: call `tasker_update` once with `updates` holding the two entries described below (creation first, then the `done` entry). Write every task as a plain text string (`"tasks": ["Install the container"]`), never as an object with `title`.
+- For an **update**: call `get_project` first if the project already exists so you use its exact names, then `tasker_update`.
+- You can only see projects I have shared with you plus ones you create. If a project is not in `list_projects`, create it.
+- Only if you have no Tasker tools, reply with the JSON block as described below.
+
 ## Commands
 
 - **"update the tracker"**, **"tasker update"**, **"status snapshot"** or **"where are we on this"**: send one update for what happened since last time (the format below).
