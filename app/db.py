@@ -1,7 +1,7 @@
 """SQLite connection handling and schema migrations."""
 import sqlite3
 
-from flask import current_app, g
+from flask import current_app, g, has_request_context, request
 
 MIGRATIONS = [
     """
@@ -108,13 +108,87 @@ MIGRATIONS = [
     );
     CREATE INDEX idx_project_links ON project_links(project_id, position);
     """,
+    # Change tracking ("what changed since I last looked"). The triggers record who made each change using
+    # change_src(), a function registered in connect(): "api" for a request from an outside agent (the REST API
+    # or the Claude connector), "web" for everything else. Nothing in service.py has to know about it.
+    """
+    ALTER TABLE projects ADD COLUMN last_seen_at TEXT;
+    ALTER TABLE projects ADD COLUMN ext_changed_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN next_step_ext_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN notes_ext_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE stages ADD COLUMN changed_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE stages ADD COLUMN changed_src TEXT NOT NULL DEFAULT '';
+    ALTER TABLE stage_tasks ADD COLUMN changed_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE stage_tasks ADD COLUMN changed_src TEXT NOT NULL DEFAULT '';
+    UPDATE projects SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
+
+    CREATE TRIGGER seen_project_new AFTER INSERT ON projects BEGIN
+      UPDATE projects SET
+        last_seen_at = CASE WHEN change_src()='web' THEN NEW.created_at ELSE NULL END,
+        ext_changed_at = CASE WHEN change_src()='web' THEN '' ELSE NEW.created_at END
+      WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER seen_next_step AFTER UPDATE OF next_step ON projects
+    WHEN NEW.next_step IS NOT OLD.next_step BEGIN
+      UPDATE projects SET
+        next_step_ext_at = CASE WHEN change_src()='web' THEN '' ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END,
+        ext_changed_at = CASE WHEN change_src()='web' THEN ext_changed_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+      WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER seen_notes AFTER UPDATE OF notes ON projects
+    WHEN NEW.notes IS NOT OLD.notes BEGIN
+      UPDATE projects SET
+        notes_ext_at = CASE WHEN change_src()='web' THEN '' ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END,
+        ext_changed_at = CASE WHEN change_src()='web' THEN ext_changed_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+      WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER seen_current_stage AFTER UPDATE OF current_stage_id ON projects
+    WHEN NEW.current_stage_id IS NOT OLD.current_stage_id AND NEW.current_stage_id IS NOT NULL BEGIN
+      UPDATE stages SET changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), changed_src=change_src() WHERE id=NEW.current_stage_id;
+      UPDATE projects SET ext_changed_at = CASE WHEN change_src()='web' THEN ext_changed_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+      WHERE id=NEW.id;
+    END;
+    CREATE TRIGGER seen_log AFTER INSERT ON log WHEN change_src()!='web' BEGIN
+      UPDATE projects SET ext_changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=NEW.project_id;
+    END;
+    CREATE TRIGGER seen_stage_new AFTER INSERT ON stages BEGIN
+      UPDATE stages SET changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), changed_src=change_src() WHERE id=NEW.id;
+      UPDATE projects SET ext_changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=NEW.project_id AND change_src()!='web';
+    END;
+    CREATE TRIGGER seen_stage_edit AFTER UPDATE OF name, notes ON stages
+    WHEN NEW.name IS NOT OLD.name OR NEW.notes IS NOT OLD.notes BEGIN
+      UPDATE stages SET changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), changed_src=change_src() WHERE id=NEW.id;
+      UPDATE projects SET ext_changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=NEW.project_id AND change_src()!='web';
+    END;
+    CREATE TRIGGER seen_task_new AFTER INSERT ON stage_tasks BEGIN
+      UPDATE stage_tasks SET changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), changed_src=change_src() WHERE id=NEW.id;
+      UPDATE projects SET ext_changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id=(SELECT project_id FROM stages WHERE id=NEW.stage_id) AND change_src()!='web';
+    END;
+    CREATE TRIGGER seen_task_edit AFTER UPDATE OF text, done ON stage_tasks
+    WHEN NEW.text IS NOT OLD.text OR NEW.done IS NOT OLD.done BEGIN
+      UPDATE stage_tasks SET changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), changed_src=change_src() WHERE id=NEW.id;
+      UPDATE projects SET ext_changed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id=(SELECT project_id FROM stages WHERE id=NEW.stage_id) AND change_src()!='web';
+    END;
+    """,
 ]
+
+
+def change_source():
+    """Who is making the change: "api" for an outside agent (REST API token or Claude connector), else "web"."""
+    if has_request_context() and request.path.startswith(("/api/", "/mcp")):
+        return "api"
+    return "web"
 
 
 def connect(path):
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # The change-tracking triggers (migration 7) call change_src(); every connection must know it.
+    conn.execute("PRAGMA trusted_schema=ON")
+    conn.create_function("change_src", 0, change_source)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
     except sqlite3.DatabaseError:

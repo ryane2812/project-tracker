@@ -1,0 +1,17 @@
+/* "Changed since you last looked": badges on the project list and highlights inside a project.
+   Added by seen.js; the colours follow the theme variables so dark and light both work. */
+.seen-pill{display:inline-block;font-size:11px;font-weight:700;line-height:1.5;border-radius:10px;padding:1px 8px;margin-left:8px;vertical-align:middle;background:var(--accent-btn);color:#fff;white-space:nowrap}
+.seen-pill.new{background:var(--p-on);color:var(--p-on-bg)}
+.has-update{box-shadow:inset 4px 0 0 var(--accent)}
+.cardp.has-update{border-color:var(--accent);box-shadow:inset 4px 0 0 var(--accent)}
+.seen-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;margin-bottom:12px;border:1px solid var(--accent);border-left-width:6px;border-radius:12px;background:var(--accent-bg);color:var(--ink)}
+.seen-banner .msg{flex:1 1 280px;min-width:0}
+.seen-fresh{background:color-mix(in srgb,var(--accent) 18%,transparent);box-shadow:inset 3px 0 0 var(--accent);border-radius:6px}
+.tasks li.seen-fresh{padding-left:6px}
+.strip-row.seen-fresh,.panel.seen-fresh{border-radius:12px}
+.stepbox.seen-fresh{background:color-mix(in srgb,var(--accent) 10%,var(--card));box-shadow:4px 5px 0 var(--shadow);outline:3px solid var(--accent);outline-offset:2px}
+.stepcard.current .stepbox.seen-fresh{box-shadow:4px 5px 0 var(--c)}
+.bubble.seen-fresh{outline:3px solid var(--accent);outline-offset:1px;box-shadow:none}
+.logitem.seen-fresh{padding-left:8px;color:var(--ink)}
+.logitem.seen-fresh .meta{color:var(--muted)}
+.strip-row.seen-fresh{padding:4px 8px}

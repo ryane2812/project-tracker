@@ -31,6 +31,9 @@ def create_app(config=None):
     app.register_blueprint(make_blueprint("api", "api", True), url_prefix="/api/v1")
     app.register_blueprint(make_blueprint("ui", "web", False), url_prefix="/ui")
 
+    from .seen import bp as seen_bp
+    app.register_blueprint(seen_bp, url_prefix="/ui")
+
     from .claude_access import bp as claude_bp
     app.register_blueprint(claude_bp, url_prefix="/mcp")
 
