@@ -2,7 +2,12 @@
 
 I keep all my projects in a self-hosted app called Tasker (my project tracker). Each project has ordered steps, each step has notes and a checklist of tasks, and one step is the current one.
 
-When I say **"update the tracker"**, **"status snapshot"** or **"where are we on this"**, do this:
+## Commands
+
+- **"update the tracker"**, **"tasker update"**, **"status snapshot"** or **"where are we on this"**: send one update for what happened since last time (the format below).
+- **"brand new tasker"** or **"make a brand new tasker"**: send ONE JSON block whose `status_updates` list has **two entries for the same project, in this order**: (1) the creation entry, with the full `stages` (every step, each with its tasks, notes), `current_stage`, `next_step`, `summary` and `tags`; then (2) an update entry for the same project with `done` listing every finished task word for word (and `step_notes` if anything is left over). Tasker applies them in order: the first builds the project, the second ticks off what is finished. Follow the thoroughness rules at the end.
+
+When I ask for either one, do this:
 
 1. Look at everything we did and decided in this conversation about the project.
 2. Reply with **one JSON code block and nothing else** (no intro, no explanation), in exactly this format. I will paste it into Tasker.

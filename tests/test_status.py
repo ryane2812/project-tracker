@@ -95,3 +95,13 @@ def test_new_step_after_goes_in_the_right_place(ui):
     ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "new_steps": [{"name": "Photos", "after": "Scan", "tasks": ["Take photos"]}]}]})
     pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Snap"][0]["id"]
     assert [s["name"] for s in ui.get(f"/ui/projects/{pid}").get_json()["stages"]] == ["Scan", "Photos", "Trace", "Print"]
+
+
+def test_brand_new_then_update_in_one_block(ui):
+    r = ui.open_ui("POST", "/status", json={"status_updates": [
+        {"project": "Snap", "stages": [{"name": "Scan", "tasks": ["Scan the frame", "Clean up"]}, "Print"], "current_stage": "Scan"},
+        {"project": "Snap", "done": ["Scan the frame"]}]}).get_json()["results"]
+    assert r[0]["created"] and not r[1]["warnings"]
+    pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Snap"][0]["id"]
+    t = ui.get(f"/ui/projects/{pid}").get_json()["stages"][0]["tasks"]
+    assert {x["text"]: x["done"] for x in t} == {"Scan the frame": True, "Clean up": False}
