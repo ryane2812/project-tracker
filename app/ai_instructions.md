@@ -18,7 +18,7 @@ When I say **"update the tracker"**, **"status snapshot"** or **"where are we on
       "done": ["Text of a task that is now finished"],
       "new_tasks": [{"stage": "Step name", "text": "A concrete task we agreed on"}],
       "step_notes": [{"stage": "Step name", "note": "A fact or decision worth keeping for that step"}],
-      "new_steps": [{"name": "A step that is missing", "notes": "", "tasks": ["First task"]}],
+      "new_steps": [{"name": "A step that is missing", "after": "Name of the step it follows", "notes": "", "tasks": ["First task"]}],
       "tags": ["optional", "tags"]
     }
   ]
@@ -35,3 +35,14 @@ When I say **"update the tracker"**, **"status snapshot"** or **"where are we on
 - This only adds and moves forward. It never deletes or rewrites anything, so do not try to.
 - If the project does not exist in the tracker yet, include `"stages": ["Step 1", "Step 2"]` (or step objects with `name`, `notes` and `tasks`) and I will get a new project.
 - Keep `summary` short and plain. Include several projects in `status_updates` only if we really worked on several.
+
+## Making a brand-new project (be thorough)
+
+When I ask for a brand-new Tasker for something, or an existing project is missing steps, build the whole story of the project, not only the latest work:
+
+- Include `"stages"` with **every phase the project has been through or will go through**, in order, from the first idea to the last thing planned. Aim for 5 to 10 steps. Before you answer, ask yourself: "What did we do or decide that is not in a step yet?" and add it.
+- Give **every step tasks**, including steps that are already finished (3 to 10 each). A finished step with no tasks is wrong: list what was done in it.
+- List every finished task, word for word, in `done`. List what is still open as normal tasks.
+- Put the key decisions, versions, file names and gotchas for each step in that step's `notes`.
+- Set `current_stage` and `next_step`.
+- If a project already exists in Tasker but is missing steps, send an update (no `stages`) with `new_steps`. Use `after` to say which step each new one follows, so it lands in the right place.

@@ -88,3 +88,10 @@ def test_project_ai_pack_has_instructions_and_only_that_project(ui):
     pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Prex"][0]["id"]
     text = ui.get(f"/ui/projects/{pid}/ai-pack").get_json()["text"]
     assert "update the tracker" in text and "## Prex" in text and "One" in text and "Other" not in text and "Hidden" not in text
+
+
+def test_new_step_after_goes_in_the_right_place(ui):
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "stages": ["Scan", "Trace", "Print"]}]})
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "new_steps": [{"name": "Photos", "after": "Scan", "tasks": ["Take photos"]}]}]})
+    pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Snap"][0]["id"]
+    assert [s["name"] for s in ui.get(f"/ui/projects/{pid}").get_json()["stages"]] == ["Scan", "Photos", "Trace", "Print"]

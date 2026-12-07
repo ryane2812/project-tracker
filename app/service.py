@@ -1016,7 +1016,14 @@ def _status_one(db, item, source):
             continue
 
         def add_step(step=step, sname=sname):
-            insert_stage(db, pid, sname, None, source)
+            pos = None
+            ref = step.get("after") if isinstance(step, dict) else None
+            if ref:  # "after": "Step name" puts the new step in the right place instead of at the end
+                try:
+                    pos = [st["id"] for st in stages].index(_loose_stage(db, pid, ref, [])["id"]) + 1
+                except (ServiceError, ValueError):
+                    pos = None
+            insert_stage(db, pid, sname, pos, source)
             if isinstance(step, dict):
                 if (step.get("notes") or "").strip():
                     set_stage_notes(db, pid, sname, step["notes"], source)
