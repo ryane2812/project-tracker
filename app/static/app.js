@@ -500,48 +500,55 @@ async function showSettings() {
   const sttModel = h('input', { type: 'text', id: 's-sttm', value: s.stt_model || '' });
   const vision = h('input', { type: 'text', id: 's-vision', value: s.ollama_vision_model || '', placeholder: 'Leave empty to use the model above' });
   const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
-  const tokenLine = (label, set, envName) => h('p', {}, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
-    h('span', { class: 'small muted' }, ` (set ${envName} in the Dockge stack)`));
-  main.replaceChildren(h('h2', {}, 'Settings'), h('div', { class: 'panel pad', style: 'max-width:560px' },
-    h('label', { for: 's-ollama' }, 'Ollama URL'), url,
-    h('label', { for: 's-model' }, 'Ollama model (must support tool calling)'), model,
-    h('div', { class: 'row', style: 'margin-top:10px' }, think, h('label', { for: 's-think', style: 'margin:0;font-weight:400' }, 'Show the model\'s thinking in the chat (slower on small models; turn off for faster replies)')),
-    h('label', { for: 's-stt' }, 'Speech-to-text server (local Whisper, OpenAI-compatible; powers the mic button)'), sttUrl,
-    h('label', { for: 's-sttm' }, 'Speech-to-text model'), sttModel,
-    h('label', { for: 's-vision' }, 'Vision model (reads photos of notes; must be able to see images)'), vision,
-    h('label', { for: 's-lw' }, 'Linkwarden URL'), lw,
-    h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: async () => {
-      try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, stt_url: sttUrl.value, stt_model: sttModel.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
-    } }, 'Save'))),
-    h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Tokens'),
-      tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
-      h('p', { class: 'small muted' }, 'Token values are never shown here or stored by the app. API documentation: ', h('a', { href: '/api/v1/openapi.json' }, '/api/v1/openapi.json'))),
-    h('div', { class: 'panel pad', style: 'max-width:560px;margin-top:14px' }, h('h3', {}, 'Data'),
-      h('button', { class: 'btn', onclick: async () => {
-        try {
-          const data = await api('GET', '/export');
-          const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'project-tracker-export.json' });
-          document.body.append(a); a.click(); a.remove();
-        } catch (e) { fail(e); }
-      } }, 'Export everything (JSON)'),
-      h('p', { class: 'small muted' }, 'Import adds projects from a JSON file (your export, or a list of projects). A project whose name is already in use is skipped, unless you tick the box below.'),
-      h('input', { type: 'file', accept: 'application/json,.json', id: 's-import', 'aria-label': 'Choose a JSON file to import' }),
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('input', { type: 'checkbox', id: 's-overwrite' }),
-        h('label', { for: 's-overwrite', style: 'margin:0;font-weight:400' }, 'Replace projects that already exist (their steps, notes and tasks come from the file; the activity log is kept)')),
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))),
-    updatesPanel(),
-    h('div', { class: 'panel pad' }, h('h2', {}, 'Status updates from your AIs'),
-      h('p', { class: 'small muted' }, 'Give any AI the instructions once (Claude Project instructions, an Open WebUI knowledge collection, ...). When you say "update the tracker" it replies with a block of JSON; paste it below. It only adds and moves forward: it never deletes or rewrites anything.'),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
-        h('button', { class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
-      h('label', { for: 's-status', style: 'margin-top:10px' }, 'Paste the AI\'s status update'),
-      h('textarea', { id: 's-status', style: 'width:100%;min-height:120px', placeholder: '{ "status_updates": [ ... ] }' }),
-      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn primary', onclick: applyStatus }, 'Apply update'))));
+  const tokenLine = (label, set, envName) => h('p', { class: 'tokline' }, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
+    h('span', { class: 'hint' }, ` (set ${envName} in the Dockge stack)`));
+  const field = (id, label, input, hint) => h('div', { class: 'field' }, h('label', { for: id }, label), input, hint ? h('p', { class: 'hint' }, hint) : null);
+  const save = async () => {
+    try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, stt_url: sttUrl.value, stt_model: sttModel.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+  };
+  main.replaceChildren(
+    h('div', { class: 'settings-head' }, h('h2', {}, 'Settings'), h('button', { class: 'btn primary', onclick: save }, 'Save settings')),
+    h('div', { class: 'settings-grid' },
+      h('section', { class: 'panel pad' }, h('h3', {}, 'AI chat (Ollama)'),
+        field('s-ollama', 'Ollama address', url),
+        field('s-model', 'Chat model', model, 'Must support tool calling.'),
+        field('s-vision', 'Vision model', vision, 'Reads photos of notes, so it must be able to see images. Leave empty to use the chat model.'),
+        h('div', { class: 'check' }, think, h('label', { for: 's-think' }, 'Show the model\'s thinking in the chat. Slower on small models; turn off for faster replies.'))),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'Voice (mic button)'),
+        field('s-stt', 'Speech-to-text server', sttUrl, 'A local Whisper server that speaks the OpenAI audio API, such as Speaches.'),
+        field('s-sttm', 'Speech-to-text model', sttModel)),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'Links (Linkwarden)'),
+        field('s-lw', 'Linkwarden address', lw),
+        h('p', { class: 'hint' }, 'The Linkwarden token comes from the Dockge stack, not from here.')),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'Tokens'),
+        tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
+        h('p', { class: 'hint' }, 'Token values are never shown here or stored by the app. API documentation: ', h('a', { href: '/api/v1/openapi.json' }, '/api/v1/openapi.json'))),
+      updatesPanel(),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'Data'),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
+          try {
+            const data = await api('GET', '/export');
+            const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: 'tasker-export.json' });
+            document.body.append(a); a.click(); a.remove();
+          } catch (e) { fail(e); }
+        } }, 'Export everything (JSON)')),
+        h('p', { class: 'hint' }, 'Import adds projects from a JSON file (your export, or a list of projects). A project whose name is already in use is skipped, unless you tick the box.'),
+        h('input', { type: 'file', accept: 'application/json,.json', id: 's-import', 'aria-label': 'Choose a JSON file to import' }),
+        h('div', { class: 'check' }, h('input', { type: 'checkbox', id: 's-overwrite' }),
+          h('label', { for: 's-overwrite' }, 'Replace projects that already exist (steps, notes and tasks come from the file; the activity log is kept)')),
+        h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))),
+      h('section', { class: 'panel pad wide' }, h('h3', {}, 'Status updates from your AIs'),
+        h('p', { class: 'hint' }, 'Give any AI the instructions once (Claude Project instructions, an Open WebUI knowledge collection, a custom Ollama model). When you say "update the tracker" it replies with a block of JSON; paste it below, or use Upload AI update at the top. It only adds and moves forward: it never deletes or rewrites anything.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
+          h('button', { class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
+        h('label', { for: 's-status', style: 'margin-top:14px' }, 'Paste the AI\'s status update'),
+        h('textarea', { id: 's-status', style: 'width:100%;min-height:140px', placeholder: '{ "status_updates": [ ... ] }' }),
+        h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn primary', onclick: applyStatus }, 'Apply update')))));
 }
 
 function updatesPanel() {
-  const info = h('p', { class: 'small muted' }, 'Checking...');
+  const info = h('p', { class: 'hint' }, 'Checking...');
   const btn = h('button', { class: 'btn', onclick: updateNow }, 'Update now');
   const show = (r) => {
     const v = r.version || {};
@@ -550,8 +557,8 @@ function updatesPanel() {
     btn.hidden = !r.can_apply;
   };
   api('GET', '/update/check').then(show).catch(() => { info.textContent = 'Could not check for updates.'; });
-  return h('div', { class: 'panel pad' }, h('h2', {}, 'Updates'),
-    h('p', { class: 'small muted' }, 'The server updates itself: Watchtower pulls each new build within about 5 minutes. Update now checks immediately.'),
+  return h('section', { class: 'panel pad' }, h('h3', {}, 'Updates'),
+    h('p', { class: 'hint' }, 'The server updates itself: Watchtower pulls each new build within about 5 minutes. Update now checks immediately.'),
     info, h('div', { class: 'row' }, btn));
 }
 
