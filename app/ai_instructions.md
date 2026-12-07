@@ -29,7 +29,7 @@ When I say **"update the tracker"**, **"status snapshot"** or **"where are we on
 
 - Use the **exact project, step and task names** from my project list when I have shared it. If I have not, ask me for the list (the app has a "Copy my project list" button) or ask which project this is. Never guess a name.
 - Only report what really happened or was decided **in this conversation**. Do not invent progress. If something is unclear, leave it out.
-- Put a task in `done` only if we actually finished it. Match its text to an existing task as closely as you can.
+- Put a task in `done` only if we actually finished it. Match its text to an existing task as closely as you can. If it is finished work that has no task yet, still list it in `done`: it is added as a finished task.
 - `new_tasks`, `step_notes` and `new_steps` are for things that are not in the tracker yet. Do not repeat things that are already there.
 - Leave out any field that has nothing to say. `project` is the only required field.
 - This only adds and moves forward. It never deletes or rewrites anything, so do not try to.

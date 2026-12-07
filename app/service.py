@@ -1026,11 +1026,25 @@ def _status_one(db, item, source):
         attempt(f'task on {t.get("stage")}', add_new)
     for text in item.get("done") or []:
         def tick(text=text):
-            tid = find_task(db, pid, text)
+            try:
+                tid = find_task(db, pid, text)
+            except NotFound:
+                # Work the tracker never had a task for: record it as a finished task on the current step.
+                proj = get_project(db, pid, log_limit=0)
+                cur = proj.get("current_stage")
+                stage_ref = item.get("current_stage") or (cur["name"] if isinstance(cur, dict) else cur)
+                add_task(db, pid, stage_ref, str(text).strip(), source)
+                update_task(db, pid, find_task(db, pid, str(text).strip()), done=True, source=source)
+                res["changes"].append(f'added finished task "{str(text).strip()}"')
+                return
             if not _task_row(db, pid, tid)["done"]:
                 update_task(db, pid, tid, done=True, source=source)
+                res["changes"].append(f'ticked "{text}"')
 
-        attempt(f'ticked "{text}"', tick)
+        try:
+            tick()
+        except ServiceError as exc:
+            res["warnings"].append(f'ticked "{text}": {exc}')
     if item.get("current_stage"):
         attempt("current step", lambda: set_current_stage(db, pid, item["current_stage"], source))
     if item.get("summary"):

@@ -54,3 +54,14 @@ def test_status_via_api_needs_token_and_context_lists_names(api, ui):
     assert "## Oven range" in ctx and "[ ] Buy 8 gauge wire" in ctx
     assert "status_updates" in ui.open_ui("GET", "/ai-instructions").get_json()["text"]
     assert ui.open_ui("POST", "/status", json={}).status_code == 422
+
+
+def test_unknown_done_task_is_recorded_as_a_finished_task(ui):
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Prex", "stages": [{"name": "Cleanup", "tasks": ["One"]}, "Later"], "current_stage": "Cleanup"}]})
+    r = ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Prex", "current_stage": "Cleanup", "done": ["Fix three-dot menus", "One"]}]}).get_json()
+    res = r["results"][0]
+    assert not res["warnings"] and any("added finished task" in c for c in res["changes"])
+    p = ui.get("/ui/projects").get_json()
+    pid = [x for x in (p["projects"] if isinstance(p, dict) else p) if x["name"] == "Prex"][0]["id"]
+    tasks = ui.get(f"/ui/projects/{pid}").get_json()["stages"][0]["tasks"]
+    assert {t["text"]: t["done"] for t in tasks} == {"One": True, "Fix three-dot menus": True}
