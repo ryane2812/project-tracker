@@ -1,4 +1,4 @@
-# Project Tracker
+# Tasker
 
 A small self-hosted app that keeps an easily updated list of everything you are working on and which stage each project is at. One Docker container (Flask + SQLite), a web app for desktop and phone, a token-protected REST API for outside agents, a built-in chat backed by your own Ollama, and Linkwarden integration.
 

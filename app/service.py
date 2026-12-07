@@ -1040,7 +1040,7 @@ def _status_one(db, item, source):
 
 def ai_context(db):
     """Plain text list of projects, steps and tasks that an AI can use to match names exactly."""
-    out = ["# Current projects in Project Tracker (use these exact names)", ""]
+    out = ["# Current projects in Tasker (use these exact names)", ""]
     for p in list_projects(db, limit=500)["projects"]:
         full = get_project(db, p["id"], log_limit=0)
         out.append(f'## {full["name"]}' + (" (ongoing)" if full.get("ongoing") else ""))

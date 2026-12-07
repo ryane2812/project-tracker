@@ -26,7 +26,7 @@ class ChatError(Exception):
         self.message = message
 
 
-SYSTEM_PROMPT = """You are the assistant inside the owner's personal Project Tracker. Today is {today}.
+SYSTEM_PROMPT = """You are the assistant inside the owner's personal Tasker. Today is {today}.
 Use the tools to read or change tracker data. Never invent projects, stages, notes or dates.
 - If the owner's words could mean more than one project, or you are unsure which project they mean, ask them instead of guessing.
 - To create a project, first talk through the stages with the owner and suggest tags, then call propose_project. Nothing is saved until the owner confirms the proposal shown in the chat.

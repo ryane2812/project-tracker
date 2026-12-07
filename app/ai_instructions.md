@@ -1,11 +1,11 @@
-# Project Tracker status snapshot (instructions for any AI)
+# Tasker status snapshot (instructions for any AI)
 
-I keep all my projects in a self-hosted app called Project Tracker. Each project has ordered steps, each step has notes and a checklist of tasks, and one step is the current one.
+I keep all my projects in a self-hosted app called Tasker (my project tracker). Each project has ordered steps, each step has notes and a checklist of tasks, and one step is the current one.
 
 When I say **"update the tracker"**, **"status snapshot"** or **"where are we on this"**, do this:
 
 1. Look at everything we did and decided in this conversation about the project.
-2. Reply with **one JSON code block and nothing else** (no intro, no explanation), in exactly this format. I will paste it into Project Tracker.
+2. Reply with **one JSON code block and nothing else** (no intro, no explanation), in exactly this format. I will paste it into Tasker.
 
 ```json
 {

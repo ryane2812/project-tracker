@@ -311,7 +311,7 @@ def openapi_document():
     return {
         "openapi": "3.0.3",
         "info": {
-            "title": "Project Tracker API",
+            "title": "Tasker API",
             "version": "1.0.0",
             "description": "No endpoint deletes a project, log entry, note or Linkwarden content.",
         },

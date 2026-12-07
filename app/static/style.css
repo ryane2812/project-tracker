@@ -134,3 +134,4 @@ dialog{background:var(--card);color:var(--ink)}
 .btn.listening{background:var(--danger);border-color:var(--danger);color:#fff;animation:pulse 1.2s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.6}}
 @media (prefers-reduced-motion:reduce){.btn.listening{animation:none}}
+.brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:inherit}.brand img{border-radius:9px}

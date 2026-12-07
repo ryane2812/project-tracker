@@ -1,5 +1,5 @@
 'use strict';
-/* Project Tracker web app. No build step. All text is inserted with textContent. */
+/* Tasker web app. No build step. All text is inserted with textContent. */
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const state = {
@@ -90,7 +90,7 @@ function buildShell() {
   app.replaceChildren(
     h('div', { class: 'wrap' },
       h('header', { class: 'top' },
-        h('h1', {}, h('a', { href: '#/' }, 'Projects')),
+        h('h1', {}, h('a', { href: '#/', class: 'brand' }, h('img', { src: '/static/logo.svg', alt: '', width: 36, height: 36 }), 'Tasker')),
         h('input', { type: 'search', class: 'search', id: 'search', placeholder: 'Search projects', 'aria-label': 'Search projects',
           oninput: debounce((e) => { state.q = e.target.value.trim(); if (route().name === 'list') showList(); }, 250) }),
         h('nav', {},
