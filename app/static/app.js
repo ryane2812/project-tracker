@@ -95,6 +95,7 @@ function buildShell() {
           oninput: debounce((e) => { state.q = e.target.value.trim(); if (route().name === 'list') showList(); }, 250) }),
         h('nav', {},
           h('button', { class: 'btn primary', onclick: newProject }, '+ New project'),
+          h('button', { class: 'btn', title: 'Paste or upload what an AI gave you', onclick: uploadUpdate }, 'Upload AI update'),
           h('button', { class: 'btn', onclick: () => toggleChat(true) }, 'Chat'),
           h('button', { class: 'btn', 'aria-label': 'Switch between dark and light theme', title: 'Dark / light', onclick: () => window.toggleTheme() }, 'Theme'),
           h('a', { class: 'btn', href: '#/archive', style: 'display:inline-flex;align-items:center;text-decoration:none;color:inherit' }, 'Archive'),
@@ -576,22 +577,42 @@ async function copyText(title, text) {
   await modal({ title, body: h('div', {}, h('p', { class: 'small muted' }, 'Select all and copy (the browser blocks the copy button on plain http).'), area), ok: 'Close' });
 }
 
-async function applyStatus() {
-  const box = $('#s-status');
-  let raw = box.value.trim();
+function parseStatus(raw) {
+  raw = (raw || '').trim();
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenced) raw = fenced[1].trim();
+  return JSON.parse(raw);
+}
+
+async function runStatus(data) {
+  const r = await api('POST', '/status', data);
+  const body = h('div', {}, r.results.map((x) => h('div', { style: 'margin-bottom:10px' },
+    h('strong', {}, x.project || '(no name)'),
+    x.changes.length ? h('div', { class: 'small' }, (x.created ? '' : 'Updated: ') + x.changes.join(', ')) : null,
+    ...x.warnings.map((w) => h('div', { class: 'small', style: 'color:var(--danger)' }, '⚠ ' + w)))));
+  await modal({ title: 'Status applied', body, ok: 'OK' });
+  render();
+}
+
+async function applyStatus() {
+  const box = $('#s-status');
   let data;
-  try { data = JSON.parse(raw); } catch (_) { toast('That is not valid JSON. Paste exactly what the AI gave you.'); return; }
-  try {
-    const r = await api('POST', '/status', data);
-    const body = h('div', {}, r.results.map((x) => h('div', { style: 'margin-bottom:10px' },
-      h('strong', {}, x.project || '(no name)'),
-      x.changes.length ? h('div', { class: 'small' }, (x.created ? '' : 'Updated: ') + x.changes.join(', ')) : null,
-      ...x.warnings.map((w) => h('div', { class: 'small', style: 'color:var(--danger)' }, '⚠ ' + w)))));
-    await modal({ title: 'Status applied', body, ok: 'OK' });
-    box.value = '';
-  } catch (e) { fail(e); }
+  try { data = parseStatus(box.value); } catch (_) { toast('That is not valid JSON. Paste exactly what the AI gave you.'); return; }
+  try { await runStatus(data); box.value = ''; } catch (e) { fail(e); }
+}
+
+// "Upload AI update" next to "+ New project": paste the AI's reply or choose the file it gave you.
+async function uploadUpdate() {
+  const area = h('textarea', { style: 'width:100%;min-height:180px', placeholder: '{ "status_updates": [ ... ] }  (paste the AI reply here)', 'aria-label': 'AI status update' });
+  const file = h('input', { type: 'file', accept: '.json,.txt,.md,application/json,text/plain', 'aria-label': 'Choose a file from your AI',
+    onchange: async () => { if (file.files[0]) area.value = await file.files[0].text(); } });
+  const ok = await modal({ title: 'Upload AI update', ok: 'Apply update', body: h('div', {},
+    h('p', { class: 'small muted' }, 'Paste what your AI replied when you said "update the tracker", or choose the file. It only adds things and moves steps forward; it never deletes.'),
+    file, h('label', { style: 'margin-top:10px' }, 'Or paste it here'), area) });
+  if (!ok) return;
+  let data;
+  try { data = parseStatus(area.value); } catch (_) { toast('That is not valid JSON. Paste exactly what the AI gave you.'); return; }
+  try { await runStatus(data); } catch (e) { fail(e); }
 }
 
 async function importFile() {
