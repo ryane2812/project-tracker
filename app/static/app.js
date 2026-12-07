@@ -596,6 +596,12 @@ async function showSettings() {
     if (r.models && r.models.length) { setModels(model, pick(model), r.models); setModels(vision, pick(vision), r.models, true); }
     return good ? { ok: true } : { ok: false, error: r.error };
   };
+  const getModels = async () => { testOut.textContent = 'Asking the server…'; const v = llmVals();
+    try { const r = await api('POST', '/settings/models', { llm_url: v.llm_url, llm_api_key: v.llm_api_key });
+      if (r.error && !r.models.length) { testOut.textContent = 'Could not get models: ' + r.error; return; }
+      setModels(model, pick(model), r.models); setModels(vision, pick(vision), r.models, true);
+      testOut.textContent = `Found ${r.models.length} model${r.models.length === 1 ? '' : 's'}.` + (r.models.includes(pick(model)) ? '' : ` Your current chat model "${pick(model)}" is not one of them: pick one from the Chat model list.`);
+    } catch (e) { fail(e); } };
   const test = async () => { try { await runTest(); } catch (e) { fail(e); } };
   const reset = async (k) => { try { await api('PUT', '/settings', { reset: [k] }); toast('Back to the default'); showSettings(); } catch (e) { fail(e); } };
   const resetBtn = (src, k) => (src === 'app' ? h('button', { class: 'btn', type: 'button', onclick: () => reset(k), title: 'Go back to the default from Dockge' }, 'reset to default') : null);
@@ -621,7 +627,7 @@ async function showSettings() {
         field('s-key', 'API key (optional)', apiKey, 'Write-only: stored on the server and never shown again.'),
         s.llm_key_set ? h('div', { class: 'check' }, clearKey, h('label', { for: 's-clearkey' }, 'Remove the key')) : null, resetBtn(s.llm_sources.key, 'llm_api_key'),
         h('div', { class: 'check' }, think, h('label', { for: 's-think' }, 'Show the model\'s thinking in the chat. Slower on small models; turn off for faster replies.')),
-        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: test }, 'Test connection'), testOut)),
+        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: getModels }, 'Get models'), h('button', { class: 'btn', type: 'button', onclick: test }, 'Test connection'), testOut)),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Voice (mic button)'),
         field('s-stt', 'Speech-to-text server', sttUrl, 'A local Whisper server that speaks the OpenAI audio API, such as Speaches.'),
         field('s-sttm', 'Speech-to-text model', sttModel)),

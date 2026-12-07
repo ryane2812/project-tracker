@@ -212,6 +212,11 @@ def make_blueprint(name, source, is_api):
         data = _body()
         return jsonify(chat.test_connection(db(), data.get("llm_url"), data.get("llm_api_key"), data.get("llm_model")))
 
+    @bp.post("/settings/models")
+    def llm_models():
+        data = _body()
+        return jsonify(chat.list_models(db(), data.get("llm_url"), data.get("llm_api_key")))
+
     @bp.get("/export")
     def export():
         return jsonify(service.export_all(db()))

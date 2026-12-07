@@ -665,6 +665,29 @@ def _transcribe(llm, images):
     return text
 
 
+def list_models(db, url=None, api_key=None):
+    """The "Get models" button: which models the server typed on the page offers. Needs no valid model name."""
+    llm = service.get_llm(db)
+    base = service.clean_llm_base(url) if url and url.strip() else llm["base"]
+    key = api_key.strip() if isinstance(api_key, str) else llm["api_key"]
+    if not base:
+        return {"models": [], "error": "No address set."}
+    try:
+        r = requests.get(base + "/models", headers=_headers(key), timeout=8)
+        if r.status_code in (401, 403):
+            return {"models": [], "error": f"The server refused the key (HTTP {r.status_code})."}
+        if r.status_code >= 400:
+            return {"models": [], "error": f"The server answered with an error (HTTP {r.status_code}). Check that the address ends in /v1."}
+        data = r.json()
+        items = data.get("data") if isinstance(data, dict) else data
+        names = sorted({str(m.get("id")) for m in (items or []) if isinstance(m, dict) and m.get("id")})[:500]
+    except requests.Timeout:
+        return {"models": [], "error": "The server did not answer in time."}
+    except (requests.RequestException, ValueError) as exc:
+        return {"models": [], "error": f"Could not connect: {type(exc).__name__}. Is the server running and reachable from here?"}
+    return {"models": names, "error": None if names else "The server answered but lists no models. Load one first."}
+
+
 def test_connection(db, url=None, api_key=None, model=None):
     """Settings > Test connection, with the values typed on the page (anything left out comes from the saved settings):
     reachable, the model exists, and a tiny request comes back as valid JSON."""

@@ -420,3 +420,9 @@ def test_test_connection_reports_model_and_json(ui, monkeypatch):
     assert ok["reachable"] and ok["model_found"] and ok["json_ok"] and ok["models"] == ["qwen3:8b"]
     bad = ui.open_ui("POST", "/settings/test-llm", json={"llm_url": "http://h:1234/v1", "llm_model": "nope"}).get_json()
     assert bad["model_found"] is False and "nope" in bad["error"]
+
+
+def test_get_models_needs_no_valid_model(ui, monkeypatch):
+    monkeypatch.setattr(chat.requests, "get", lambda url, headers=None, timeout=None: FakeResp({"data": [{"id": "qwen3.5-9b"}, {"id": "gemma"}]}))
+    r = ui.open_ui("POST", "/settings/models", json={"llm_url": "http://h:1234"}).get_json()
+    assert r["models"] == ["gemma", "qwen3.5-9b"] and r["error"] is None
