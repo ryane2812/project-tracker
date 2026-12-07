@@ -1,4 +1,4 @@
-"""Built-in chat backed by a local Ollama server.
+"""Built-in chat backed by any OpenAI-compatible model server (Ollama, LM Studio, Hermes Agent).
 
 The model can only call the tools listed in TOOLS. There is deliberately no
 tool that deletes anything, and `execute_tool` refuses any other name, so the
@@ -7,6 +7,7 @@ server (not just the model) enforces that.
 import base64
 import json
 import re
+import time
 import logging
 from datetime import date
 
@@ -490,8 +491,9 @@ def _history(db, cid):
 
 def _error_text(resp):
     try:
-        return str(resp.json().get("error", "")).lower()
-    except ValueError:
+        e = resp.json().get("error", "")
+        return str(e.get("message", "") if isinstance(e, dict) else e).lower()
+    except (ValueError, AttributeError):
         return ""
 
 
@@ -518,37 +520,91 @@ def _viewing_note(name):
     )
 
 
+def _headers(key):
+    h = {"Content-Type": "application/json"}
+    if key:
+        h["Authorization"] = f"Bearer {key}"
+    return h
+
+
+def _to_openai(messages):
+    """Our stored history (Ollama-style) as OpenAI chat messages: tool calls get ids and JSON-text arguments, and each
+    tool result is tied to the call it answers."""
+    out, pending, n = [], [], 0
+    for m in messages:
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            calls = []
+            for c in m["tool_calls"]:
+                fn = c.get("function", {}) if isinstance(c, dict) else {}
+                args = fn.get("arguments", {})
+                n += 1
+                cid = f"call_{n}"
+                pending.append(cid)
+                calls.append({"id": cid, "type": "function", "function": {"name": fn.get("name", ""), "arguments": args if isinstance(args, str) else json.dumps(args)}})
+            out.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
+        elif m["role"] == "tool":
+            out.append({"role": "tool", "tool_call_id": pending.pop(0) if pending else f"call_{n}", "content": m["content"]})
+        else:
+            out.append({"role": m["role"], "content": m["content"]})
+    return out
+
+
+def _from_openai(msg):
+    """An OpenAI reply message as the (content, thinking, tool_calls) dict the rest of the chat code uses."""
+    calls = []
+    for c in msg.get("tool_calls") or []:
+        fn = c.get("function", {}) if isinstance(c, dict) else {}
+        args = fn.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}")
+            except ValueError:
+                args = {}
+        calls.append({"function": {"name": fn.get("name", ""), "arguments": args if isinstance(args, dict) else {}}})
+    out = {"role": "assistant", "content": msg.get("content") or "", "thinking": msg.get("reasoning_content") or msg.get("reasoning") or ""}
+    if calls:
+        out["tool_calls"] = calls
+    return out
+
+
+def _post_llm(llm, body, timeout=300):
+    """POST /chat/completions. Thinking is only switched off (reasoning_effort none) when asked; a server that rejects
+    that option gets the request again without it."""
+    url = llm["base"] + "/chat/completions"
+    try:
+        resp = requests.post(url, json=body, headers=_headers(llm["api_key"]), timeout=timeout)
+        if resp.status_code == 400 and "reasoning_effort" in body and "reasoning" in _error_text(resp):
+            body = {k: v for k, v in body.items() if k != "reasoning_effort"}
+            resp = requests.post(url, json=body, headers=_headers(llm["api_key"]), timeout=timeout)
+    except requests.RequestException as exc:
+        raise ChatError(f"Could not reach the model server at {llm['base']} ({type(exc).__name__}). Check that it is running and the address in Settings.")
+    return resp
+
+
 def _ollama(settings, messages, viewing=None):
-    url = settings["ollama_url"].rstrip("/") + "/api/chat"
+    llm = settings
     body = {
-        "model": settings["ollama_model"],
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat()) + _viewing_note(viewing)}] + messages,
+        "model": llm["model"],
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat()) + _viewing_note(viewing)}] + _to_openai(messages),
         "tools": TOOLS,
         "stream": False,
-        "think": settings.get("ollama_think", "true") != "false",
     }
-    try:
-        resp = requests.post(url, json=body, timeout=300)
-        if resp.status_code == 400 and body["think"] and "think" in _error_text(resp):
-            body.pop("think")  # this model has no thinking mode
-            resp = requests.post(url, json=body, timeout=300)
-    except requests.RequestException as exc:
-        raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
+    if not llm["think"]:
+        body["reasoning_effort"] = "none"
+    resp = _post_llm(llm, body)
+    if resp.status_code in (401, 403):
+        raise ChatError("The model server refused the API key. Check the key in Settings.")
     if resp.status_code == 404:
-        raise ChatError(f'Ollama does not have the model "{settings["ollama_model"]}". Check the model name in Settings.')
+        raise ChatError(f'The model server does not know the model "{llm["model"]}" (or the address is wrong: it should end in /v1). Check Settings.')
     if resp.status_code >= 400:
-        detail = ""
-        try:
-            detail = resp.json().get("error", "")
-        except ValueError:
-            pass
-        if "tool" in detail.lower():
-            raise ChatError(f'The model "{settings["ollama_model"]}" does not support tool calling. Pick a model that does in Settings.')
-        raise ChatError(f"Ollama returned an error (HTTP {resp.status_code}). {detail}".strip())
+        detail = _error_text(resp)
+        if "tool" in detail:
+            raise ChatError(f'The model "{llm["model"]}" does not support tool calling. Pick a model that does in Settings.')
+        raise ChatError(f"The model server returned an error (HTTP {resp.status_code}). {detail}".strip())
     try:
-        return resp.json()["message"]
-    except (ValueError, KeyError):
-        raise ChatError("Ollama sent a reply the app could not read")
+        return _from_openai(resp.json()["choices"][0]["message"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ChatError("The model server sent a reply the app could not read")
 
 
 VISION_PROMPT = (
@@ -582,35 +638,93 @@ def _clean_images(raw):
     return out
 
 
-def _transcribe(settings, images):
-    model = settings.get("ollama_vision_model") or settings["ollama_model"]
-    url = settings["ollama_url"].rstrip("/") + "/api/chat"
-    body = {"model": model, "messages": [{"role": "user", "content": VISION_PROMPT, "images": images}], "stream": False, "think": False}
-    try:
-        resp = requests.post(url, json=body, timeout=300)
-        if resp.status_code == 400 and "think" in _error_text(resp):
-            body.pop("think")
-            resp = requests.post(url, json=body, timeout=300)
-    except requests.RequestException as exc:
-        raise ChatError(f"Could not reach Ollama at {settings['ollama_url']} ({type(exc).__name__}). Check that it is running and the URL in Settings.")
+def _mime(b64):
+    return "image/png" if b64.startswith("iVBO") else "image/webp" if b64.startswith("UklG") else "image/jpeg"
+
+
+def _transcribe(llm, images):
+    model = llm.get("vision_model") or llm["model"]
+    content = [{"type": "text", "text": VISION_PROMPT}] + [{"type": "image_url", "image_url": {"url": "data:" + _mime(b) + ";base64," + b}} for b in images]
+    body = {"model": model, "messages": [{"role": "user", "content": content}], "stream": False, "reasoning_effort": "none"}
+    resp = _post_llm(llm, body)
+    if resp.status_code in (401, 403):
+        raise ChatError("The model server refused the API key. Check the key in Settings.")
     if resp.status_code == 404:
-        raise ChatError(f'Ollama does not have the model "{model}". Set a vision model in Settings.')
+        raise ChatError(f'The model server does not know the model "{model}". Set a vision model in Settings.')
     if resp.status_code >= 400:
-        detail = ""
-        try:
-            detail = resp.json().get("error", "")
-        except ValueError:
-            pass
-        if "image" in detail.lower() or "vision" in detail.lower() or "multimodal" in detail.lower():
+        detail = _error_text(resp)
+        if "image" in detail or "vision" in detail or "multimodal" in detail:
             raise ChatError(f'The model "{model}" cannot read pictures. Set a vision model in Settings (one that can see images).')
-        raise ChatError(f"Ollama returned an error reading the picture (HTTP {resp.status_code}). {detail}".strip())
+        raise ChatError(f"The model server returned an error reading the picture (HTTP {resp.status_code}). {detail}".strip())
     try:
-        text = _split_thinking(resp.json()["message"])[0]
-    except (ValueError, KeyError):
-        raise ChatError("Ollama sent a reply the app could not read")
+        text = _split_thinking(_from_openai(resp.json()["choices"][0]["message"]))[0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ChatError("The model server sent a reply the app could not read")
     if not text:
         raise ChatError("The model could not read any text in the picture. Try a clearer, closer photo.")
     return text
+
+
+def test_connection(db, url=None, api_key=None, model=None):
+    """Settings > Test connection, with the values typed on the page (anything left out comes from the saved settings):
+    reachable, the model exists, and a tiny request comes back as valid JSON."""
+    llm = service.get_llm(db)
+    base = service.clean_llm_base(url) if url and url.strip() else llm["base"]
+    key = api_key.strip() if isinstance(api_key, str) else llm["api_key"]
+    model = model.strip() if isinstance(model, str) and model.strip() else llm["model"]
+    out = {"reachable": False, "models": [], "model_found": None, "json_ok": False, "error": None, "seconds": None, "url": base, "model": model}
+    t0 = time.time()
+    if not base:
+        out["error"] = "No address set."
+        return out
+    try:
+        r = requests.get(base + "/models", headers=_headers(key), timeout=8)
+        if r.status_code in (401, 403):
+            out["error"] = f"The server refused the key (HTTP {r.status_code})."
+            return out
+        if r.status_code == 404:
+            pass    # some servers have no model list; the chat request below decides
+        elif r.status_code >= 400:
+            out["error"] = f"The server answered with an error (HTTP {r.status_code})."
+            return out
+        else:
+            data = r.json()
+            items = data.get("data") if isinstance(data, dict) else data
+            names = sorted({str(m.get("id")) for m in (items or []) if isinstance(m, dict) and m.get("id")})[:500]
+            out.update(reachable=True, models=names, model_found=(model in names or (":" not in model and model + ":latest" in names)) if names else None)
+            if out["model_found"] is False:
+                out["error"] = f'The server does not list a model called "{model}". Pick one from the list.'
+                return out
+    except requests.Timeout:
+        out["error"] = "The server did not answer in time."
+        return out
+    except (requests.RequestException, ValueError) as exc:
+        out["error"] = f"Could not connect: {type(exc).__name__}. Is the server running and reachable from here?"
+        return out
+    finally:
+        out["seconds"] = round(time.time() - t0, 1)
+    try:
+        body = {"model": model, "stream": False, "max_tokens": 200, "reasoning_effort": "none",
+                "messages": [{"role": "user", "content": 'Reply with only this JSON and nothing else: {"ok": true}'}]}
+        resp = _post_llm({"base": base, "api_key": key}, body, timeout=180)
+        if resp.status_code >= 400:
+            out["error"] = f"The server answered with an error (HTTP {resp.status_code}). {_error_text(resp)}".strip()
+        else:
+            out["reachable"] = True
+            text = _split_thinking(_from_openai(resp.json()["choices"][0]["message"]))[0]
+            a, b = text.find("{"), text.rfind("}")
+            try:
+                out["json_ok"] = a >= 0 and json.loads(text[a:b + 1]).get("ok") is True
+            except ValueError:
+                out["json_ok"] = False
+            if not out["json_ok"]:
+                out["error"] = "The model answered, but not with valid JSON. The chat may misbehave with this model."
+    except ChatError as exc:
+        out["error"] = exc.message
+    except (ValueError, KeyError, IndexError, TypeError):
+        out["error"] = "The server sent a reply the app could not read."
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
 
 
 def send_message(db, cid, text, images=None, project_id=None):
@@ -619,7 +733,7 @@ def send_message(db, cid, text, images=None, project_id=None):
     conv = db.execute("SELECT title, project_id FROM conversations WHERE id=?", (cid,)).fetchone()
     if conv is None:
         raise service.NotFound("Conversation not found")
-    settings = service.get_settings(db)
+    settings = service.get_llm(db)
     if images:
         # Read the picture first. A failure leaves the conversation untouched.
         transcript = _transcribe(settings, images)

@@ -19,9 +19,14 @@ def script_ollama(monkeypatch, replies):
     """Make Ollama answer with the given assistant messages, one per call."""
     seen = []
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, headers=None):
         seen.append(json)
-        return FakeResp({"message": replies.pop(0)})
+        r = replies.pop(0)
+        msg = {"role": "assistant", "content": r.get("content", ""), "reasoning_content": r.get("thinking", "")}
+        if r.get("tool_calls"):
+            msg["tool_calls"] = [{"id": f"c{i}", "type": "function", "function": {"name": c["function"]["name"], "arguments": __import__("json").dumps(c["function"]["arguments"])}}
+                                 for i, c in enumerate(r["tool_calls"])]
+        return FakeResp({"choices": [{"message": msg}]})
 
     monkeypatch.setattr(chat.requests, "post", fake_post)
     return seen
@@ -127,12 +132,12 @@ def test_ollama_down_gives_a_clear_error_and_app_keeps_working(ui, monkeypatch):
     monkeypatch.setattr(chat.requests, "post", boom)
     cid = new_conv(ui)
     r = talk(ui, cid, "hello")
-    assert r.status_code == 502 and "Ollama" in r.get_json()["message"]
+    assert r.status_code == 502 and "model server" in r.get_json()["message"]
     assert ui.open_ui("GET", "/projects").status_code == 200
 
 
 def test_model_without_tool_support_is_explained(ui, monkeypatch):
-    monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": "registry.ollama.ai/x does not support tools"}, 400))
+    monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": {"message": "registry.ollama.ai/x does not support tools"}}, 400))
     r = talk(ui, new_conv(ui), "hi")
     assert r.status_code == 502 and "tool calling" in r.get_json()["message"]
 
@@ -226,10 +231,10 @@ def test_photo_is_read_then_proposed_and_nothing_saved_until_confirmed(ui, monke
     r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG]})
     assert r.status_code == 200, r.get_json()
     # first call is the vision read, with the image and no tools
-    assert seen[0]["messages"][0]["images"] and "tools" not in seen[0]
+    assert any(part.get("type") == "image_url" for part in seen[0]["messages"][0]["content"]) and "tools" not in seen[0]
     # later calls carry the transcription as text and never the image
     assert "40 amp breaker" in seen[1]["messages"][-1]["content"]
-    assert not any("images" in m for m in seen[1]["messages"])
+    assert not any(isinstance(m["content"], list) for m in seen[1]["messages"])
     conv = r.get_json()
     prop = conv["proposals"][0]
     assert prop["kind"] == "update" and prop["status"] == "pending"
@@ -268,7 +273,7 @@ def test_bad_pictures_are_rejected(ui, monkeypatch):
 
 def test_model_without_vision_gets_a_clear_message(ui, monkeypatch):
     cid = new_conv(ui)
-    monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": "this model does not support images"}, 400))
+    monkeypatch.setattr(chat.requests, "post", lambda *a, **k: FakeResp({"error": {"message": "this model does not support images"}}, 400))
     r = ui.open_ui("POST", f"/chat/conversations/{cid}/messages", json={"images": [JPEG]})
     assert r.status_code == 502 and "vision model" in r.get_json()["message"]
 
@@ -279,7 +284,7 @@ def test_thinking_is_shown_and_kept_out_of_the_reply(ui, monkeypatch):
     cid = new_conv(ui)
     seen = script_ollama(monkeypatch, [{"role": "assistant", "content": "Done.", "thinking": "The owner wants X, so I will say done."}])
     conv = talk(ui, cid, "hello").get_json()
-    assert seen[0]["think"] is True
+    assert "reasoning_effort" not in seen[0]
     think = next(m for m in conv["messages"] if m.get("thinking"))
     assert "I will say done" in think["thinking"] and think["text"] == "Done."
 
@@ -295,23 +300,25 @@ def test_model_without_thinking_is_retried_plainly(ui, monkeypatch):
     cid = new_conv(ui)
     bodies = []
 
-    def fake_post(url, json=None, timeout=None):
+    ui.open_ui("PUT", "/settings", json={"llm_think": False})
+
+    def fake_post(url, json=None, timeout=None, headers=None):
         bodies.append(dict(json))
-        if "think" in json:
-            return FakeResp({"error": '"x" does not support thinking'}, 400)
-        return FakeResp({"message": {"role": "assistant", "content": "ok"}})
+        if "reasoning_effort" in json:
+            return FakeResp({"error": {"message": '"x" does not support reasoning effort'}}, 400)
+        return FakeResp({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
 
     monkeypatch.setattr(chat.requests, "post", fake_post)
     assert talk(ui, cid, "hi").status_code == 200
-    assert len(bodies) == 2 and "think" not in bodies[1]
+    assert len(bodies) == 2 and "reasoning_effort" not in bodies[1]
 
 
 def test_thinking_can_be_turned_off_in_settings(ui, monkeypatch):
-    ui.open_ui("PUT", "/settings", json={"ollama_think": False})
+    ui.open_ui("PUT", "/settings", json={"llm_think": False})
     cid = new_conv(ui)
     seen = script_ollama(monkeypatch, [say("ok")])
     talk(ui, cid, "hi")
-    assert seen[0]["think"] is False
+    assert seen[0]["reasoning_effort"] == "none"
 
 
 def test_open_project_is_known_to_the_chat(ui, monkeypatch):
@@ -374,3 +381,42 @@ def test_creating_a_project_binds_the_conversation_to_it(ui, monkeypatch):
     prop = talk(ui, cid, "new").get_json()["proposals"][0]
     out = ui.open_ui("POST", f"/chat/proposals/{prop['id']}/confirm").get_json()
     assert ui.open_ui("GET", f"/chat/conversations/{cid}").get_json()["project_id"] == out["result"]["project_id"]
+
+
+def test_history_is_sent_in_openai_tool_format(ui, monkeypatch):
+    make(ui, "Garage")
+    cid = new_conv(ui)
+    seen = script_ollama(monkeypatch, [call("add_log_entry", project="garage", text="x"), say("Logged.")])
+    talk(ui, cid, "log x on garage")
+    second = seen[1]["messages"]
+    asst = next(m for m in second if m.get("tool_calls"))
+    tool = next(m for m in second if m["role"] == "tool")
+    assert asst["tool_calls"][0]["type"] == "function" and isinstance(asst["tool_calls"][0]["function"]["arguments"], str)
+    assert tool["tool_call_id"] == asst["tool_calls"][0]["id"]
+
+
+def test_key_is_sent_as_bearer_and_never_returned(ui, monkeypatch):
+    r = ui.open_ui("PUT", "/settings", json={"llm_url": "http://lm:1234", "llm_api_key": "sekret"}).get_json()
+    assert r["llm_url"] == "http://lm:1234/v1" and r["llm_key_set"] and "sekret" not in json.dumps(r)
+    assert "sekret" not in json.dumps(ui.open_ui("GET", "/settings").get_json())
+    heads = []
+
+    def fake_post(url, json=None, timeout=None, headers=None):
+        heads.append((url, headers))
+        return FakeResp({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    monkeypatch.setattr(chat.requests, "post", fake_post)
+    talk(ui, new_conv(ui), "hi")
+    assert heads[0][0] == "http://lm:1234/v1/chat/completions" and heads[0][1]["Authorization"] == "Bearer sekret"
+    back = ui.open_ui("PUT", "/settings", json={"reset": ["llm_url", "llm_api_key"]}).get_json()
+    assert back["llm_sources"]["url"] == "env" and not back["llm_key_set"]
+
+
+def test_test_connection_reports_model_and_json(ui, monkeypatch):
+    class G(FakeResp):
+        pass
+    monkeypatch.setattr(chat.requests, "get", lambda url, headers=None, timeout=None: G({"data": [{"id": "qwen3:8b"}]}))
+    monkeypatch.setattr(chat.requests, "post", lambda url, json=None, timeout=None, headers=None: FakeResp({"choices": [{"message": {"content": '{"ok": true}'}}]}))
+    ok = ui.open_ui("POST", "/settings/test-llm", json={"llm_url": "http://h:1234/v1", "llm_model": "qwen3:8b"}).get_json()
+    assert ok["reachable"] and ok["model_found"] and ok["json_ok"] and ok["models"] == ["qwen3:8b"]
+    bad = ui.open_ui("POST", "/settings/test-llm", json={"llm_url": "http://h:1234/v1", "llm_model": "nope"}).get_json()
+    assert bad["model_found"] is False and "nope" in bad["error"]

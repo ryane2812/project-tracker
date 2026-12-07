@@ -569,27 +569,59 @@ async function showSettings() {
   const main = $('#main');
   let s;
   try { s = await api('GET', '/settings'); } catch (e) { fail(e); return; }
-  const url = h('input', { type: 'text', id: 's-ollama', value: s.ollama_url });
-  const model = h('input', { type: 'text', id: 's-model', value: s.ollama_model });
-  const think = h('input', { type: 'checkbox', id: 's-think', checked: s.ollama_think !== 'false' ? true : null });
+  const url = h('input', { type: 'text', id: 's-ollama', value: s.llm_url, placeholder: 'http://192.168.1.50:1234/v1' });
+  const model = h('select', { id: 's-model' });
+  const setModels = (sel, cur, names, blank) => { const list = [...new Set([...(names || []), cur].filter(Boolean))].sort();
+    sel.replaceChildren(...(blank ? [h('option', { value: '' }, '(use the chat model)')] : []), ...list.map((m) => h('option', { value: m, selected: m === cur ? true : null }, m)), h('option', { value: '__other__' }, 'Other… (type a name)'));
+    sel.onchange = () => { if (sel.value !== '__other__') return; const n = (prompt('Model name exactly as your server lists it:') || '').trim();
+      if (!n) { sel.selectedIndex = 0; return; } sel.insertBefore(h('option', { value: n, selected: true }, n), sel.firstChild); sel.value = n; }; };
+  const pick = (sel) => (sel.value === '__other__' ? '' : sel.value);
+  const think = h('input', { type: 'checkbox', id: 's-think', checked: s.llm_think !== 'false' ? true : null });
+  const apiKey = h('input', { type: 'password', id: 's-key', autocomplete: 'new-password', placeholder: s.llm_key_set ? 'key set: leave blank to keep it' : 'no key (Ollama and LM Studio need none)' });
+  const clearKey = h('input', { type: 'checkbox', id: 's-clearkey' });
   const sttUrl = h('input', { type: 'text', id: 's-stt', value: s.stt_url || '', placeholder: 'http://192.168.1.x:8000' });
   const sttModel = h('input', { type: 'text', id: 's-sttm', value: s.stt_model || '' });
-  const vision = h('input', { type: 'text', id: 's-vision', value: s.ollama_vision_model || '', placeholder: 'Leave empty to use the model above' });
+  const vision = h('select', { id: 's-vision' });
+  setModels(model, s.llm_model, []); setModels(vision, s.llm_vision_model, [], true);
+  const testOut = h('p', { class: 'hint', id: 's-testout' });
   const lw = h('input', { type: 'text', id: 's-lw', value: s.linkwarden_url, placeholder: 'http://unraid:3000' });
   const tokenLine = (label, set, envName) => h('p', { class: 'tokline' }, `${label}: `, h('strong', {}, set ? 'set' : 'not set'),
     h('span', { class: 'hint' }, ` (set ${envName} in the Dockge stack)`));
   const field = (id, label, input, hint) => h('div', { class: 'field' }, h('label', { for: id }, label), input, hint ? h('p', { class: 'hint' }, hint) : null);
+  const llmVals = () => ({ llm_url: url.value, llm_model: pick(model), llm_vision_model: pick(vision), llm_api_key: apiKey.value || (clearKey.checked ? '' : undefined) });
+  const runTest = async () => { testOut.textContent = 'Testing…'; const v = llmVals();
+    const r = await api('POST', '/settings/test-llm', { llm_url: v.llm_url, llm_model: v.llm_model, llm_api_key: v.llm_api_key });
+    const good = r.reachable && r.model_found !== false && r.json_ok;
+    testOut.textContent = good ? `Connected. Model found. Answered in valid JSON (${r.seconds}s).` : 'Test failed: ' + (r.error || 'unknown problem');
+    if (r.models && r.models.length) { setModels(model, pick(model), r.models); setModels(vision, pick(vision), r.models, true); }
+    return good ? { ok: true } : { ok: false, error: r.error };
+  };
+  const test = async () => { try { await runTest(); } catch (e) { fail(e); } };
+  const reset = async (k) => { try { await api('PUT', '/settings', { reset: [k] }); toast('Back to the default'); showSettings(); } catch (e) { fail(e); } };
+  const resetBtn = (src, k) => (src === 'app' ? h('button', { class: 'btn', type: 'button', onclick: () => reset(k), title: 'Go back to the default from Dockge' }, 'reset to default') : null);
+  const preset = (port) => () => { const m = url.value.match(/^(?:https?:\/\/)?([^\/:]+)/); url.value = 'http://' + (m && m[1] ? m[1] : 'HOST') + ':' + port + '/v1'; };
   const save = async () => {
-    try { await api('PUT', '/settings', { ollama_url: url.value, ollama_model: model.value, ollama_vision_model: vision.value, ollama_think: think.checked, stt_url: sttUrl.value, stt_model: sttModel.value, linkwarden_url: lw.value }); toast('Saved'); } catch (e) { fail(e); }
+    try {
+      const t = await runTest();   // a failed test keeps the old settings unless you confirm
+      if (!t.ok && !confirm('The test failed: ' + (t.error || 'unknown problem') + '\n\nSave these settings anyway?')) return;
+      const v = llmVals();
+      await api('PUT', '/settings', { ...v, llm_think: think.checked, stt_url: sttUrl.value, stt_model: sttModel.value, linkwarden_url: lw.value }); toast('Saved'); showSettings();
+    } catch (e) { fail(e); }
   };
   main.replaceChildren(
     h('div', { class: 'settings-head' }, h('h2', {}, 'Settings'), h('button', { class: 'btn primary', onclick: save }, 'Save settings')),
     h('div', { class: 'settings-grid' },
-      h('section', { class: 'panel pad' }, h('h3', {}, 'AI chat (Ollama)'),
-        field('s-ollama', 'Ollama address', url),
-        field('s-model', 'Chat model', model, 'Must support tool calling.'),
-        field('s-vision', 'Vision model', vision, 'Reads photos of notes, so it must be able to see images. Leave empty to use the chat model.'),
-        h('div', { class: 'check' }, think, h('label', { for: 's-think' }, 'Show the model\'s thinking in the chat. Slower on small models; turn off for faster replies.'))),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'AI model (Ollama, LM Studio or Hermes Agent)'),
+        h('p', { class: 'hint' }, 'Values saved here override the defaults in Dockge and apply to the next message, with no restart.'),
+        h('div', { class: 'row' }, h('span', { class: 'hint' }, 'Presets: '), h('button', { class: 'btn', type: 'button', onclick: preset(11434) }, 'Ollama'),
+          h('button', { class: 'btn', type: 'button', onclick: preset(1234) }, 'LM Studio'), h('button', { class: 'btn', type: 'button', onclick: preset(8642) }, 'Hermes Agent')),
+        field('s-ollama', 'Endpoint address', url, 'Ends in /v1. Replace HOST with the computer running the model.'), resetBtn(s.llm_sources.url, 'llm_url'),
+        field('s-model', 'Chat model', model, 'Must support tool calling. LM Studio needs the exact name it shows. Press Test connection to fill the list.'), resetBtn(s.llm_sources.model, 'llm_model'),
+        field('s-vision', 'Vision model', vision, 'Reads photos of notes, so it must be able to see images. Leave on the first choice to use the chat model.'), resetBtn(s.llm_sources.vision_model, 'llm_vision_model'),
+        field('s-key', 'API key (optional)', apiKey, 'Write-only: stored on the server and never shown again.'),
+        s.llm_key_set ? h('div', { class: 'check' }, clearKey, h('label', { for: 's-clearkey' }, 'Remove the key')) : null, resetBtn(s.llm_sources.key, 'llm_api_key'),
+        h('div', { class: 'check' }, think, h('label', { for: 's-think' }, 'Show the model\'s thinking in the chat. Slower on small models; turn off for faster replies.')),
+        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: test }, 'Test connection'), testOut)),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Voice (mic button)'),
         field('s-stt', 'Speech-to-text server', sttUrl, 'A local Whisper server that speaks the OpenAI audio API, such as Speaches.'),
         field('s-sttm', 'Speech-to-text model', sttModel)),

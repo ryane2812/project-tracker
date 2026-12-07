@@ -61,9 +61,9 @@ def test_settings_never_return_tokens(ui):
     s = ui.open_ui("GET", "/settings").get_json()
     assert s["api_token_set"] is True and s["linkwarden_token_set"] is True
     assert "secret-token" not in str(s) and "lw-token" not in str(s)
-    ui.open_ui("PUT", "/settings", json={"ollama_url": "http://ollama:11434/", "ollama_model": "m"})
-    assert ui.open_ui("GET", "/settings").get_json()["ollama_url"] == "http://ollama:11434"
-    assert ui.open_ui("PUT", "/settings", json={"ollama_url": "ftp://x"}).status_code == 422
+    ui.open_ui("PUT", "/settings", json={"llm_url": "http://ollama:11434/", "llm_model": "m"})
+    assert ui.open_ui("GET", "/settings").get_json()["llm_url"] == "http://ollama:11434/v1"
+    assert ui.open_ui("PUT", "/settings", json={"llm_url": "ftp://x"}).status_code == 422
 
 
 def test_export(ui):

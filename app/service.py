@@ -875,34 +875,91 @@ def find_project(db, ref, include_archived=False):
 
 # ------------------------------------------------------------- settings/export
 
-SETTING_KEYS = ("ollama_url", "ollama_model", "ollama_vision_model", "ollama_think", "stt_url", "stt_model", "linkwarden_url")
+SETTING_KEYS = ("llm_url", "llm_model", "llm_vision_model", "llm_think", "stt_url", "stt_model", "linkwarden_url")
+LLM_KEYS = ("llm_url", "llm_model", "llm_vision_model", "llm_think", "llm_api_key")
+_LEGACY = {"llm_url": "ollama_url", "llm_model": "ollama_model", "llm_vision_model": "ollama_vision_model", "llm_think": "ollama_think"}
+_ALIAS = {v: k for k, v in _LEGACY.items()}   # older clients may still send ollama_*
+
+
+def _llm_defaults():
+    e = os.environ.get
+    return {
+        "llm_url": e("LLM_BASE_URL") or e("OLLAMA_URL") or "http://localhost:11434",
+        "llm_model": e("LLM_MODEL") or e("OLLAMA_MODEL") or "llama3.1",
+        "llm_vision_model": e("LLM_VISION_MODEL") or e("OLLAMA_VISION_MODEL") or "",
+        "llm_think": e("LLM_THINK") or e("OLLAMA_THINK") or "true",
+        "llm_api_key": e("LLM_API_KEY", ""),
+    }
+
+
+def clean_llm_base(url):
+    """A typed model address made ready to use: http:// added if missing and /v1 added when only a host and port were given."""
+    u = (url or "").strip().rstrip("/")
+    if u and not re.match(r"^https?://", u):
+        u = "http://" + u
+    if u and "/" not in u.split("//", 1)[1]:
+        u += "/v1"
+    return u
+
+
+def get_llm(db):
+    """What every model call uses: dict with base, api_key, model, vision_model, think. The key never leaves the server."""
+    stored = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM settings")}
+    d = _llm_defaults()
+    out = {}
+    for k in LLM_KEYS:
+        v = stored.get(k)
+        if v is None and k in _LEGACY:
+            v = stored.get(_LEGACY[k])
+        out[k] = d[k] if v is None or (v == "" and k != "llm_api_key" and k != "llm_vision_model") else v
+    return {"base": clean_llm_base(out["llm_url"]), "api_key": out["llm_api_key"], "model": out["llm_model"],
+            "vision_model": out["llm_vision_model"], "think": out["llm_think"] != "false"}
 
 
 def get_settings(db):
     stored = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM settings")}
     defaults = {
-        "ollama_url": os.environ.get("OLLAMA_URL", "http://localhost:11434"),
-        "ollama_model": os.environ.get("OLLAMA_MODEL", "llama3.1"),
-        "ollama_vision_model": os.environ.get("OLLAMA_VISION_MODEL", ""),
-        "ollama_think": os.environ.get("OLLAMA_THINK", "true"),
         "stt_url": os.environ.get("STT_URL", ""),
         "stt_model": os.environ.get("STT_MODEL", "Systran/faster-whisper-small"),
         "linkwarden_url": os.environ.get("LINKWARDEN_URL", ""),
     }
-    return {k: stored.get(k, defaults[k]) for k in SETTING_KEYS}
+    out = {k: stored[k] if k in stored else defaults[k] for k in SETTING_KEYS if k not in LLM_KEYS}
+    d = _llm_defaults()
+    llm = get_llm(db)
+    out["llm_url"] = (stored.get("llm_url") or stored.get("ollama_url") or d["llm_url"])
+    out["llm_model"], out["llm_vision_model"] = llm["model"], llm["vision_model"]
+    out["llm_think"] = "true" if llm["think"] else "false"
+    out["llm_key_set"] = bool(llm["api_key"])
+    saved = lambda k: (k in stored) or (_LEGACY.get(k) in stored)
+    out["llm_sources"] = {"url": "app" if saved("llm_url") else "env", "model": "app" if saved("llm_model") else "env",
+                          "vision_model": "app" if saved("llm_vision_model") else "env", "key": "app" if "llm_api_key" in stored else "env"}
+    out["llm_defaults"] = {"url": d["llm_url"], "model": d["llm_model"], "vision_model": d["llm_vision_model"], "key_set": bool(d["llm_api_key"])}
+    return out
 
 
 def set_settings(db, data):
     if not isinstance(data, dict):
         raise Invalid("A JSON object is required")
-    for key in SETTING_KEYS:
-        if key not in data:
+    data = {_ALIAS.get(k, k): v for k, v in data.items()}
+    reset = data.get("reset") or []
+    if not isinstance(reset, list):
+        raise Invalid("reset must be a list")
+    for key in reset:
+        if key in LLM_KEYS:
+            db.execute("DELETE FROM settings WHERE key IN (?, ?)", (key, _LEGACY.get(key, key)))
+    for key in SETTING_KEYS + ("llm_api_key",):
+        if key not in data or key in reset or data[key] is None:
             continue
-        if key == "ollama_think":
+        if key == "llm_think":
             data[key] = "true" if data[key] in (True, "true", "1", 1) else "false"
         value = _text(data[key], key, 500).strip()
         if key.endswith("_url") and value and not re.match(r"^https?://", value):
             raise Invalid(f"{key} must start with http:// or https://")
+        if key == "llm_url" and value:
+            value = clean_llm_base(value) if "/" not in value.split("//", 1)[1].rstrip("/") else value
+        if key == "llm_api_key":
+            db.execute("INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+            continue
         db.execute("INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value.rstrip("/")))
     db.commit()
     return get_settings(db)

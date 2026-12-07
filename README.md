@@ -21,7 +21,7 @@ The full requirements are in [SPEC.md](SPEC.md).
 1. Create a Dockge stack named `project-tracker` and paste in `compose.yaml`. It uses the image `ghcr.io/ryane2812/project-tracker:latest`, which GitHub builds on every push to `main` (see `.github/workflows/image.yml`). The package must be public so Dockge can pull it without logging in: after the first build, open the repo's Packages, then Package settings, then Change visibility.
 2. In Dockge, open the stack and set the values from `.env.example` in its `.env`:
    - `API_TOKEN` and `LINKWARDEN_TOKEN` (tokens live **only** here; the app never stores or shows them),
-   - `LINKWARDEN_URL`, `OLLAMA_URL`, `OLLAMA_MODEL` (starting values; the URLs and model can be changed later in Settings),
+   - `LINKWARDEN_URL`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` (starting values; the address, model and key can be changed later in Settings > AI model),
    - `APPDATA_PATH` if you do not want `/mnt/user/appdata/project-tracker`.
 3. Deploy. Updates happen by themselves: the stack includes a Watchtower that pulls each new build within about 5 minutes (put a long random `WATCHTOWER_TOKEN` in the stack's .env box). Settings > Updates > Update now checks immediately. Open `http://<server>:8080` on your LAN, or over Tailscale.
 4. Open **Settings** to check that both tokens show as "set".
@@ -32,9 +32,9 @@ Do not port-forward this app or put it behind a public reverse proxy. The web ap
 
 In Linkwarden create an API access token (Settings, Access Tokens) and put it in `LINKWARDEN_TOKEN`. To link a project, open it and use "Link to Linkwarden".
 
-### Ollama
+### AI model
 
-The chat needs a model that supports **tool calling**. Set `OLLAMA_URL` to the machine running Ollama (it must be reachable from the container) and `OLLAMA_MODEL` to the model name.
+The chat uses any OpenAI-compatible server: Ollama (`http://HOST:11434/v1`), LM Studio (`http://HOST:1234/v1`) or Hermes Agent (`http://HOST:8642/v1`). It needs a model that supports **tool calling**. `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` are only defaults: Settings > AI model overrides them, with presets, a model list, an optional write-only key and a Test connection button. The older `OLLAMA_URL` and `OLLAMA_MODEL` still work as defaults.
 
 ## Backups
 
