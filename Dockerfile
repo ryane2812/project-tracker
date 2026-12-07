@@ -12,6 +12,13 @@ RUN pip install -r requirements.txt
 COPY app app
 COPY wsgi.py .
 
+# when this image was built and which version it is, so the web app can tell if GitHub has something newer
+ARG BUILT_AT=
+ARG APP_VERSION=
+ARG GIT_SHA=
+RUN if [ -n "$BUILT_AT" ]; then date -u -d "$BUILT_AT" +%s > /srv/built_at; else date -u +%s > /srv/built_at; fi \
+ && echo "${APP_VERSION:-dev}|${GIT_SHA:-}" > /srv/version
+
 # Unraid's default user is nobody:users (99:100). Override with `user:` in compose if needed.
 RUN mkdir -p /data && chown 99:100 /data
 USER 99:100

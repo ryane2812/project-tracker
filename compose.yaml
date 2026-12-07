@@ -9,7 +9,7 @@ services:
     container_name: project-tracker
     restart: unless-stopped
     labels:
-      - com.centurylinklabs.watchtower.enable=true   # Watchtower auto-updates this the same as the other apps
+      - com.centurylinklabs.watchtower.enable=true   # Watchtower updates this automatically, same as Prex
     user: "99:100"                      # Unraid nobody:users
     ports:
       - "${PORT:-8080}:8080"            # LAN / Tailscale only. Do not port-forward this.
@@ -19,5 +19,21 @@ services:
       LINKWARDEN_URL: ${LINKWARDEN_URL:-}           # e.g. http://192.168.1.10:3000
       OLLAMA_URL: ${OLLAMA_URL:-http://192.168.1.10:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1}
+      # lets Settings > Updates > Update now ask Watchtower to update at once
+      WATCHTOWER_URL: http://tracker-watchtower:8080
+      WATCHTOWER_TOKEN: ${WATCHTOWER_TOKEN:?set WATCHTOWER_TOKEN in the .env box}
     volumes:
       - ${APPDATA_PATH:-/mnt/user/appdata/project-tracker}:/data
+
+  # Keeps this app up to date, same as Prex. Only touches containers labelled watchtower.enable=true.
+  # Checks every 5 minutes; Settings > Updates > Update now makes it check immediately.
+  tracker-watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: tracker-watchtower
+    command: --label-enable --interval 300 --cleanup --http-api-update --http-api-periodic-polls
+    environment:
+      WATCHTOWER_HTTP_API_TOKEN: ${WATCHTOWER_TOKEN:?set WATCHTOWER_TOKEN in the .env box}
+      TZ: ${TZ:-America/Chicago}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped

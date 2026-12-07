@@ -11,7 +11,7 @@ import os
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import stt, chat, links, service
+from . import stt, chat, links, service, updatecheck
 from .db import get_db
 from .linkwarden import LinkwardenError
 
@@ -225,6 +225,16 @@ def make_blueprint(name, source, is_api):
     @bp.get("/ai-context")
     def ai_context():
         return jsonify(text=service.ai_context(db()))
+
+    @bp.get("/update/check")
+    def update_check():
+        return jsonify(updatecheck.check(fresh=request.args.get("fresh") in ("1", "true")))
+
+    @bp.post("/update/apply")
+    def update_apply():
+        if not updatecheck.apply():
+            return jsonify(error="not_configured", message="Watchtower is not set up. Add the watchtower service and WATCHTOWER_TOKEN from compose.yaml."), 400
+        return jsonify(started=True)
 
     @bp.post("/stt")
     def speech_to_text():

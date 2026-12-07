@@ -528,6 +528,7 @@ async function showSettings() {
       h('div', { class: 'row', style: 'margin-top:8px' }, h('input', { type: 'checkbox', id: 's-overwrite' }),
         h('label', { for: 's-overwrite', style: 'margin:0;font-weight:400' }, 'Replace projects that already exist (their steps, notes and tasks come from the file; the activity log is kept)')),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: importFile }, 'Import projects'))),
+    updatesPanel(),
     h('div', { class: 'panel pad' }, h('h2', {}, 'Status updates from your AIs'),
       h('p', { class: 'small muted' }, 'Give any AI the instructions once (Claude Project instructions, an Open WebUI knowledge collection, ...). When you say "update the tracker" it replies with a block of JSON; paste it below. It only adds and moves forward: it never deletes or rewrites anything.'),
       h('div', { class: 'row' },
@@ -536,6 +537,37 @@ async function showSettings() {
       h('label', { for: 's-status', style: 'margin-top:10px' }, 'Paste the AI\'s status update'),
       h('textarea', { id: 's-status', style: 'width:100%;min-height:120px', placeholder: '{ "status_updates": [ ... ] }' }),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn primary', onclick: applyStatus }, 'Apply update'))));
+}
+
+function updatesPanel() {
+  const info = h('p', { class: 'small muted' }, 'Checking...');
+  const btn = h('button', { class: 'btn', onclick: updateNow }, 'Update now');
+  const show = (r) => {
+    const v = r.version || {};
+    info.textContent = 'Running ' + (v.version || 'dev') + (v.sha ? ' (' + v.sha + ')' : '') + '. ' +
+      (!r.reachable ? 'Could not reach GitHub to check.' : r.available ? 'A newer version is on GitHub' + (r.latest ? ': ' + r.latest.message : '') + '.' : 'Up to date.');
+    btn.hidden = !r.can_apply;
+  };
+  api('GET', '/update/check').then(show).catch(() => { info.textContent = 'Could not check for updates.'; });
+  return h('div', { class: 'panel pad' }, h('h2', {}, 'Updates'),
+    h('p', { class: 'small muted' }, 'The server updates itself: Watchtower pulls each new build within about 5 minutes. Update now checks immediately.'),
+    info, h('div', { class: 'row' }, btn));
+}
+
+async function updateNow() {
+  let before = null;
+  try { before = (await api('GET', '/update/check?fresh=1')).built_at; await api('POST', '/update/apply'); } catch (e) { fail(e); return; }
+  toast('Updating. The app restarts for a moment...');
+  const t0 = Date.now();
+  while (Date.now() - t0 < 6 * 60 * 1000) {
+    await new Promise((r) => setTimeout(r, 4000));
+    try {
+      const r = await api('GET', '/update/check?fresh=1');
+      if (r.built_at && r.built_at !== before) { toast('Updated. Reloading...'); setTimeout(() => location.reload(), 600); return; }
+      if (!r.available) { toast('Already up to date.'); return; }
+    } catch (e) { /* restarting */ }
+  }
+  toast('Still waiting. Watchtower checks every 5 minutes.');
 }
 
 async function copyText(title, text) {
