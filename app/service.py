@@ -197,6 +197,7 @@ def _serialize(row, stages, tags):
             else None
         ),
         "archived": bool(row["archived"]),
+        "ai_access": bool(row["ai_access"]),
         "status": _status(bool(row["ongoing"]), stages, row["current_stage_id"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -398,6 +399,12 @@ def update_project(db, pid, data, source="web"):
     if "notes" in data:
         sets.append("notes=?")
         params.append(_text(data["notes"], "notes"))
+    if "ai_access" in data:
+        access = _bool(data["ai_access"], "ai_access")
+        if access != bool(row["ai_access"]):
+            logs.append("Claude can now edit this project" if access else "Claude can no longer see this project")
+        sets.append("ai_access=?")
+        params.append(int(access))
     if "ongoing" in data:
         ongoing = _bool(data["ongoing"], "ongoing")
         if ongoing != bool(row["ongoing"]):

@@ -195,6 +195,7 @@ def make_blueprint(name, source, is_api):
     def get_settings():
         out = service.get_settings(db())
         out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
+        out["claude_token_set"] = bool(current_app.config.get("CLAUDE_TOKEN"))
         out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
         return jsonify(out)
 
@@ -202,6 +203,7 @@ def make_blueprint(name, source, is_api):
     def put_settings():
         out = service.set_settings(db(), _body())
         out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
+        out["claude_token_set"] = bool(current_app.config.get("CLAUDE_TOKEN"))
         out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
         return jsonify(out)
 

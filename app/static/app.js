@@ -277,6 +277,8 @@ function drawDetail() {
     onchange: (e) => saveFields({ hoped_for_date: e.target.value || null }) });
   const ongoing = h('input', { type: 'checkbox', id: 'd-ongoing', checked: p.ongoing ? true : null,
     onchange: (e) => saveFields({ ongoing: e.target.checked }) });
+  const access = h('input', { type: 'checkbox', id: 'd-claude', checked: p.ai_access ? true : null,
+    onchange: (e) => saveFields({ ai_access: e.target.checked }) });
   const next = h('input', { type: 'text', value: p.next_step, id: 'd-next', placeholder: 'What is the very next thing to do?', style: 'flex:1;min-width:0',
     onchange: (e) => saveFields({ next_step: e.target.value }) });
   const notes = h('textarea', { id: 'd-notes', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
@@ -291,6 +293,7 @@ function drawDetail() {
       h('div', { class: 'strip-row' },
         name, tags, date,
         h('span', { class: 'row nowrap' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing')),
+        h('span', { class: 'row nowrap', title: 'Let Claude see and update this project through the Claude connector' }, access, h('label', { for: 'd-claude', style: 'margin:0' }, 'Claude can edit')),
         h('span', { class: 'pill ' + p.status }, p.status),
         p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
         h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at)),
@@ -522,9 +525,16 @@ async function showSettings() {
         field('s-lw', 'Linkwarden address', lw),
         h('p', { class: 'hint' }, 'The Linkwarden token comes from the Dockge stack, not from here.')),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Tokens'),
-        tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'),
+        tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'), tokenLine('Claude connector token', s.claude_token_set, 'CLAUDE_TOKEN'),
         h('p', { class: 'hint' }, 'Token values are never shown here or stored by the app. API documentation: ', h('a', { href: '/api/v1/openapi.json' }, '/api/v1/openapi.json'))),
       updatesPanel(),
+      h('section', { class: 'panel pad' }, h('h3', {}, 'Claude connector'),
+        h('p', { class: 'hint' }, 'Lets Claude Desktop create projects and keep them updated without copy and paste. Claude only sees projects with "Claude can edit" ticked, plus ones it creates. Set CLAUDE_TOKEN in the Dockge stack first.'),
+        h('div', { class: 'row', style: 'margin-top:12px' },
+          h('button', { class: 'btn', onclick: () => copyText('Claude Desktop setup', JSON.stringify({ mcpServers: { tasker: { command: 'npx',
+            args: ['-y', 'mcp-remote', location.origin + '/mcp', '--allow-http', '--header', 'Authorization:${TASKER_AUTH}'],
+            env: { TASKER_AUTH: 'Bearer PASTE_YOUR_CLAUDE_TOKEN_HERE' } } } }, null, 2)) }, 'Copy Claude Desktop setup')),
+        h('p', { class: 'hint' }, 'Paste it into claude_desktop_config.json (Claude Desktop > Settings > Developer > Edit Config), put your CLAUDE_TOKEN where it says, and restart Claude Desktop. Needs Node.js on that PC.')),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Data'),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
           try {

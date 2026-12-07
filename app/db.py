@@ -94,6 +94,9 @@ MIGRATIONS = [
     """
     ALTER TABLE conversations ADD COLUMN project_id INTEGER;
     """,
+    """
+    ALTER TABLE projects ADD COLUMN ai_access INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

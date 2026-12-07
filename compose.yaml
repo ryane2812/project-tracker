@@ -15,6 +15,7 @@ services:
       - "${PORT:-8080}:8080"            # LAN / Tailscale only. Do not port-forward this.
     environment:
       API_TOKEN: ${API_TOKEN:-}                     # bearer token for outside agents (required to use the API)
+      CLAUDE_TOKEN: ${CLAUDE_TOKEN:-}               # separate token for the Claude connector (/mcp); it only sees projects you share with it
       LINKWARDEN_TOKEN: ${LINKWARDEN_TOKEN:-}       # Linkwarden API access token
       LINKWARDEN_URL: ${LINKWARDEN_URL:-}           # e.g. http://192.168.1.10:3000
       OLLAMA_URL: ${OLLAMA_URL:-http://192.168.1.10:11434}
