@@ -9,7 +9,7 @@ def test_newer_commit_means_update(monkeypatch):
 
 def test_check_and_apply(ui, monkeypatch):
     monkeypatch.setattr(u, "_cache", {"at": 0.0, "data": None})
-    monkeypatch.setattr(u, "_latest", lambda: {"sha": "abc1234", "message": "x", "time": 9})
+    monkeypatch.setattr(u, "_latest", lambda: {"sha": "abc1234", "message": "x", "time": 5000})
     monkeypatch.setattr(u, "built_at", lambda: 1)
     monkeypatch.delenv("WATCHTOWER_URL", raising=False)
     r = ui.get("/ui/update/check?fresh=1").get_json()
