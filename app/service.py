@@ -1071,10 +1071,11 @@ def _status_one(db, item, source):
     return res
 
 
-def ai_context(db):
-    """Plain text list of projects, steps and tasks that an AI can use to match names exactly."""
-    out = ["# Current projects in Tasker (use these exact names)", ""]
-    for p in list_projects(db, limit=500)["projects"]:
+def ai_context(db, pid=None):
+    """Plain text list of projects (or one project), steps and tasks that an AI can use to match names exactly."""
+    out = ["# Current projects in Tasker (use these exact names)" if pid is None else "# This project in Tasker (use these exact names)", ""]
+    projects = list_projects(db, limit=500)["projects"] if pid is None else [{"id": _row(db, pid)["id"]}]
+    for p in projects:
         full = get_project(db, p["id"], log_limit=0)
         out.append(f'## {full["name"]}' + (" (ongoing)" if full.get("ongoing") else ""))
         cur = full["current_stage"]["name"] if full["current_stage"] else ""

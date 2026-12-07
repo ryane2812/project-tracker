@@ -226,6 +226,13 @@ def make_blueprint(name, source, is_api):
     def ai_context():
         return jsonify(text=service.ai_context(db()))
 
+    @bp.get("/projects/<int:pid>/ai-pack")
+    def ai_pack(pid):
+        """One project's steps plus the update instructions, ready to paste into any AI."""
+        with open(os.path.join(os.path.dirname(__file__), "ai_instructions.md"), encoding="utf-8") as fh:
+            instructions = fh.read()
+        return jsonify(text=instructions.rstrip() + "\n\n---\n\n" + service.ai_context(db(), pid))
+
     @bp.get("/update/check")
     def update_check():
         return jsonify(updatecheck.check(fresh=request.args.get("fresh") in ("1", "true")))

@@ -79,3 +79,12 @@ def test_unknown_step_names_fall_back_to_a_close_or_current_step(ui):
     assert [t["text"] for t in st["Library cleanup tools"]["tasks"]] == ["A"]
     assert [t["text"] for t in st["YouTube Music connection"]["tasks"]] == ["B"]
     assert "N" in st["YouTube Music connection"]["notes"]
+
+
+def test_project_ai_pack_has_instructions_and_only_that_project(ui):
+    ui.open_ui("POST", "/status", json={"status_updates": [
+        {"project": "Prex", "stages": [{"name": "Cleanup", "tasks": ["One"]}]},
+        {"project": "Other", "stages": [{"name": "Nope", "tasks": ["Hidden"]}]}]})
+    pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Prex"][0]["id"]
+    text = ui.get(f"/ui/projects/{pid}/ai-pack").get_json()["text"]
+    assert "update the tracker" in text and "## Prex" in text and "One" in text and "Other" not in text and "Hidden" not in text
