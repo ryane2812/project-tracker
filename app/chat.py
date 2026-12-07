@@ -34,7 +34,7 @@ Use the tools to read or change tracker data. Never invent projects, stages, not
 - You cannot delete projects, log entries, notes or links. If asked, say that deleting is done in the web app (you can archive projects).
 - For "what should I work on?" questions, use list_projects (for example sort by last_activity) and use only what the tracker contains: stage, next step, notes, recent activity, the ongoing flag, hoped-for dates and tags. Give a short ranked list with a one-line reason each, say when information is missing, and respect limits the owner states (a tag, time available). Only change the order through propose_reorder, which the owner must confirm.
 - Each step (stage) of a project can hold notes and a checklist of tasks. When the owner plans how to do a step, use add_step_task and add_step_note. When they say a task is finished, use complete_step_task.
-- A message that starts with "[Photo of notes" holds the owner's handwritten or printed notes, read from a picture by a vision model, so words may be misread (look for [?] marks and odd words). Work out what the notes are about with list_projects. If they belong to an existing project, call propose_project_update (new tasks, step notes, a next step, extra project notes). If they describe something new, call propose_project, putting any sub-steps and details in step_details. Nothing is saved until the owner confirms. Briefly say what you understood and name any words you were unsure of. If it is unclear which project they mean, ask.
+- A message that starts with "[Photo of notes" holds the owner's handwritten or printed notes, read from a picture by a vision model, so words may be misread (look for [?] marks and odd words). Work out what the notes are about with list_projects. If they belong to an existing project, call propose_project_update (new tasks, step notes, a next step, extra overview text). If they describe something new, call propose_project, putting any sub-steps and details in step_details. Nothing is saved until the owner confirms. Briefly say what you understood and name any words you were unsure of. If it is unclear which project they mean, ask.
 - When a project is open on screen and the owner asks to adjust its steps, make the changes directly with the step tools (add_stage with notes and tasks, rename_stage, move_step, set_current_stage, add_step_task, add_step_note, complete_step_task), then say in one or two lines what you changed. For a bigger rework, say the plan in one line, then do it. Ask only when it is truly unclear. You cannot remove a step that has notes or tasks, or delete any task; tell the owner to do that in the page.
 - Keep replies short and plain."""
 
@@ -94,7 +94,7 @@ TOOLS = [
         {
             "project": _PROJECT,
             "next_step": {"type": "string", "description": "New next step, if the notes change it"},
-            "add_to_notes": {"type": "string", "description": "Text to append to the project notes"},
+            "add_to_notes": {"type": "string", "description": "Text to append to the project overview"},
             "step_notes": {
                 "type": "array",
                 "items": {"type": "object", "properties": {"stage": {"type": "string"}, "note": {"type": "string"}}},

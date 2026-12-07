@@ -300,7 +300,7 @@ function drawDetail() {
     h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p)),
     h('div', { class: 'cols' },
       h('div', { class: 'stack' },
-        h('div', { class: 'panel pad' }, h('label', { for: 'd-notes' }, 'Project notes'), notes),
+        h('div', { class: 'panel pad' }, h('label', { for: 'd-notes' }, 'Overview'), notes),
         h('div', { class: 'row' },
           p.archived
             ? h('button', { class: 'btn', onclick: () => act(() => api('PATCH', '/projects/' + p.id, { archived: false })) }, 'Restore')
@@ -718,7 +718,7 @@ function proposalCard(p) {
   } else if (p.kind === 'update') {
     body = [h('h3', {}, 'Add to: ' + pl.project),
       pl.next_step ? h('div', { class: 'small' }, 'Next step: ' + pl.next_step) : null,
-      pl.add_to_notes ? h('div', { class: 'small' }, 'Project notes: ' + pl.add_to_notes) : null,
+      pl.add_to_notes ? h('div', { class: 'small' }, 'Overview: ' + pl.add_to_notes) : null,
       ...(pl.step_notes || []).map((n) => h('div', { class: 'small' }, `Note on ${n.stage}: ${n.note}`)),
       ...(pl.tasks || []).map((t) => h('div', { class: 'small' }, `☐ ${t.stage}: ${t.task}`)),
       pl.log_entry ? h('div', { class: 'small' }, 'Log: ' + pl.log_entry) : null];

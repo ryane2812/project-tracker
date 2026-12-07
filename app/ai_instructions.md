@@ -5,7 +5,7 @@ I keep all my projects in a self-hosted app called Tasker (my project tracker). 
 ## Commands
 
 - **"update the tracker"**, **"tasker update"**, **"status snapshot"** or **"where are we on this"**: send one update for what happened since last time (the format below).
-- **"brand new tasker"** or **"make a brand new tasker"**: send ONE JSON block whose `status_updates` list has **two entries for the same project, in this order**: (1) the creation entry, with the full `stages` (every step, each with its tasks, notes), `current_stage`, `next_step`, `summary` and `tags`; then (2) an update entry for the same project with `done` listing every finished task word for word (and `step_notes` if anything is left over). Tasker applies them in order: the first builds the project, the second ticks off what is finished. Follow the thoroughness rules at the end.
+- **"brand new tasker"** or **"make a brand new tasker"**: send ONE JSON block whose `status_updates` list has **two entries for the same project, in this order**: (1) the creation entry, with the full `stages` (every step, each with its tasks, notes), `overview`, `current_stage`, `next_step`, `summary` and `tags`; then (2) an update entry for the same project with `done` listing every finished task word for word (and `step_notes` if anything is left over). Tasker applies them in order: the first builds the project, the second ticks off what is finished. Follow the thoroughness rules at the end.
 
 When I ask for either one, do this:
 
@@ -17,6 +17,7 @@ When I ask for either one, do this:
   "status_updates": [
     {
       "project": "Exact project name",
+      "overview": "What this project is: the goal, what it is made of, key constraints. 2 to 5 sentences.",
       "summary": "One to three sentences: where we are now and what we decided.",
       "current_stage": "Name of the step we are on now",
       "next_step": "The very next concrete thing to do",
@@ -39,6 +40,7 @@ When I ask for either one, do this:
 - Leave out any field that has nothing to say. `project` is the only required field.
 - This only adds and moves forward. It never deletes or rewrites anything, so do not try to.
 - If the project does not exist in the tracker yet, include `"stages": ["Step 1", "Step 2"]` (or step objects with `name`, `notes` and `tasks`) and I will get a new project.
+- `overview` is the project's standing description (shown as Overview on the project page). **Always set it when creating a project.** In later updates include it only if the project's scope, goal or make-up has really changed; the new text replaces the old, so write the whole overview again. Leave it out otherwise. `summary` is different: it is a log entry about this session.
 - Keep `summary` short and plain. Include several projects in `status_updates` only if we really worked on several.
 
 ## Making a brand-new project (be thorough)

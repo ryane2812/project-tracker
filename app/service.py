@@ -978,7 +978,7 @@ def _status_one(db, item, source):
             res["warnings"].append("No project with that name (add a \"stages\" list to create it)")
             return res
         names = [(s.get("name") if isinstance(s, dict) else s) for s in raw_stages]
-        payload = {"name": name, "stages": names, "tags": item.get("tags") or [], "next_step": item.get("next_step") or "", "notes": item.get("notes") or ""}
+        payload = {"name": name, "stages": names, "tags": item.get("tags") or [], "next_step": item.get("next_step") or "", "notes": item.get("overview") or item.get("notes") or ""}
         if item.get("current_stage"):
             payload["current_stage"] = item["current_stage"]
         try:
@@ -1007,6 +1007,8 @@ def _status_one(db, item, source):
         tags = item["tags"]
         have = get_project(db, pid, log_limit=0)["tags"]
         attempt("tags", lambda: update_project(db, pid, {"tags": have + [t for t in tags if str(t).lower() not in {x.lower() for x in have}]}, source))
+    if str(item.get("overview") or "").strip():
+        attempt("overview", lambda: update_project(db, pid, {"notes": str(item["overview"]).strip()}, source))
     if item.get("next_step"):
         attempt("next step", lambda: update_project(db, pid, {"next_step": item["next_step"]}, source))
     for step in item.get("new_steps") or []:
@@ -1086,6 +1088,8 @@ def ai_context(db, pid=None):
         full = get_project(db, p["id"], log_limit=0)
         out.append(f'## {full["name"]}' + (" (ongoing)" if full.get("ongoing") else ""))
         cur = full["current_stage"]["name"] if full["current_stage"] else ""
+        if (full.get("notes") or "").strip():
+            out.append(f'Overview: {full["notes"].strip()}')
         if full.get("next_step"):
             out.append(f'Next step: {full["next_step"]}')
         for st in full["stages"]:

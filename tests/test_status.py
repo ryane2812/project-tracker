@@ -105,3 +105,14 @@ def test_brand_new_then_update_in_one_block(ui):
     pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Snap"][0]["id"]
     t = ui.get(f"/ui/projects/{pid}").get_json()["stages"][0]["tasks"]
     assert {x["text"]: x["done"] for x in t} == {"Scan the frame": True, "Clean up": False}
+
+
+def test_overview_is_set_on_create_and_changed_by_update(ui):
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "overview": "A frame scanner.", "stages": ["A"]}]})
+    pid = [x for x in ui.get("/ui/projects").get_json()["projects"] if x["name"] == "Snap"][0]["id"]
+    assert ui.get(f"/ui/projects/{pid}").get_json()["notes"] == "A frame scanner."
+    ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "summary": "x"}]})
+    assert ui.get(f"/ui/projects/{pid}").get_json()["notes"] == "A frame scanner."
+    r = ui.open_ui("POST", "/status", json={"status_updates": [{"project": "Snap", "overview": "A scanner and bin editor."}]}).get_json()["results"][0]
+    assert "overview" in r["changes"] and ui.get(f"/ui/projects/{pid}").get_json()["notes"] == "A scanner and bin editor."
+    assert "Overview: A scanner and bin editor." in ui.get(f"/ui/projects/{pid}/ai-pack").get_json()["text"]
