@@ -289,7 +289,8 @@ function drawDetail() {
     onchange: (e) => saveFields({ ai_access: e.target.checked }) });
   const next = h('input', { type: 'text', value: p.next_step, id: 'd-next', placeholder: 'What is the very next thing to do?', style: 'flex:1;min-width:0',
     onchange: (e) => saveFields({ next_step: e.target.value }) });
-  const notes = h('textarea', { id: 'd-notes', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
+  const notes = h('textarea', { id: 'd-notes', class: 'overview-box', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
+  grow(notes);
   const logbox = h('div', { id: 'logbox' });
   const linkbox = h('div', { id: 'linkbox' });
 
@@ -309,10 +310,10 @@ function drawDetail() {
         h('button', { class: 'btn sm', style: 'margin-left:auto', title: 'Copy this project\'s steps plus the update instructions, to paste into any AI', onclick: async () => copyText('Copy for AI', (await api('GET', '/projects/' + p.id + '/ai-pack')).text) }, 'Copy for AI'),
         h('button', { class: 'btn sm primary', onclick: () => toggleChat(true) }, '💬 Chat about this project')),
       h('div', { class: 'strip-row' }, h('label', { for: 'd-next', class: 'inl' }, 'Next step'), next)),
+    h('div', { class: 'panel pad' }, h('label', { for: 'd-notes' }, 'Overview'), notes),
     h('div', { class: 'panel pad' }, h('h2', {}, 'Steps'), stepList(p)),
     h('div', { class: 'cols' },
       h('div', { class: 'stack' },
-        h('div', { class: 'panel pad' }, h('label', { for: 'd-notes' }, 'Overview'), notes),
         h('div', { class: 'row' },
           p.archived
             ? h('button', { class: 'btn', onclick: () => act(() => api('PATCH', '/projects/' + p.id, { archived: false })) }, 'Restore')
@@ -406,8 +407,8 @@ function stepList(p) {
     grow(notes);
     const card = h('div', { class: 'stepcard ' + kind, role: 'listitem', 'data-current': cur ? '1' : null },
       h('div', { class: 'stepbox' },
-        h('div', { class: 'step-label' }, `STEP ${String(i + 1).padStart(2, '0')}`),
-        h('div', { class: 'step-title2' }, s.name),
+        h('div', { class: 'step-title2' }, `Step ${i + 1} of ${n}`),
+        h('div', { class: 'step-label' }, s.name),
         h('div', { class: 'step-state' }, kind === 'done' ? '✓ Done' : cur ? '● You are here'
           : h('button', { class: 'linklike', onclick: () => act(() => api('POST', `/projects/${p.id}/current-stage`, { stage_id: s.id })) }, 'Make current')),
         tasks.length ? h('div', { class: 'small muted' }, `${doneCount} of ${tasks.length} tasks`) : null,

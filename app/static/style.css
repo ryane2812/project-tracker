@@ -101,8 +101,8 @@ label.inl{margin:0;font-size:13px;color:var(--muted);white-space:nowrap}
 .stepbox{flex:1;background:var(--card);border:2px solid var(--c);border-radius:22px;padding:14px 14px 10px;box-shadow:4px 5px 0 var(--shadow);display:flex;flex-direction:column;gap:6px}
 .stepcard.current .stepbox{box-shadow:4px 5px 0 var(--c)}
 .stepcard.done .stepbox{background:var(--card2)}
-.step-label{text-align:center;font-weight:800;font-size:20px;letter-spacing:.02em;color:var(--ct)}
-.step-title2{text-align:center;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);word-wrap:break-word}
+.step-label{text-align:center;font-weight:800;font-size:20px;line-height:1.2;color:var(--ct);word-wrap:break-word}
+.step-title2{text-align:center;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
 .step-state{text-align:center;font-size:13px;color:var(--ct);font-weight:600;min-height:22px}
 .linklike{border:0;background:transparent;color:var(--ct);text-decoration:underline;cursor:pointer;font-size:13px;padding:4px 6px;min-height:32px}
 .addtask input{width:100%;margin:0}
@@ -157,3 +157,4 @@ dialog{background:var(--card);color:var(--ink)}
 .linkrow{display:flex;align-items:center;gap:8px;min-width:0}
 .linkrow a{font-weight:600;white-space:nowrap}
 .linkrow .linkurl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overview-box{min-height:64px;resize:none;overflow:hidden;field-sizing:content}
