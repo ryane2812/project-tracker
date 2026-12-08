@@ -1,8 +1,9 @@
 import logging
 import os
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
+from . import auth
 from . import db as dbmod
 from .api import make_blueprint, openapi_document
 from .linkwarden import LinkwardenError
@@ -16,6 +17,7 @@ def create_app(config=None):
         DB_PATH=os.path.join(data_dir, "tracker.db"),
         API_TOKEN=os.environ.get("API_TOKEN", ""),
         CLAUDE_TOKEN=os.environ.get("CLAUDE_TOKEN", ""),
+        WORK_CLAUDE_TOKEN=os.environ.get("WORK_CLAUDE_TOKEN", ""),
         LINKWARDEN_TOKEN=os.environ.get("LINKWARDEN_TOKEN", ""),
         MAX_CONTENT_LENGTH=12 * 1024 * 1024,
     )
@@ -28,6 +30,13 @@ def create_app(config=None):
     conn.close()
     app.teardown_appcontext(dbmod.close_db)
 
+    @app.before_request
+    def web_password():
+        path = request.path
+        if path.startswith("/ui/") and not path.startswith("/ui/auth/") and not auth.allowed(dbmod.get_db()):
+            return jsonify(error="signed_out", message="Sign in first"), 401
+
+    app.register_blueprint(auth.bp, url_prefix="/ui/auth")
     app.register_blueprint(make_blueprint("api", "api", True), url_prefix="/api/v1")
     app.register_blueprint(make_blueprint("ui", "web", False), url_prefix="/ui")
 
@@ -43,7 +52,10 @@ def create_app(config=None):
 
     @app.get("/")
     def index():
-        return send_from_directory(app.static_folder, "index.html")
+        page = "index.html" if auth.allowed(dbmod.get_db()) else "login.html"
+        response = send_from_directory(app.static_folder, page)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/healthz")
     def health():

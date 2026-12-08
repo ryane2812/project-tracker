@@ -813,7 +813,7 @@ def _apply_update(db, payload):
     return {"project_id": pid, "name": project["name"]}
 
 
-def resolve_proposal(db, proposal_id, confirm):
+def resolve_proposal(db, proposal_id, confirm, area=None):
     row = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
     if row is None:
         raise service.NotFound("Proposal not found")
@@ -823,7 +823,7 @@ def resolve_proposal(db, proposal_id, confirm):
     result = None
     if confirm:
         if row["kind"] == "project":
-            p = service.create_project(db, payload, "chat")
+            p = service.create_project(db, {**payload, "area": area}, "chat")
             service._import_stage_details(db, p, payload.get("step_details") or [])
             db.execute("UPDATE conversations SET project_id=? WHERE id=? AND project_id IS NULL", (p["id"], row["conversation_id"]))
             db.commit()

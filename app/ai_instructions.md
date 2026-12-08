@@ -65,3 +65,7 @@ When I ask for a brand-new Tasker for something, or an existing project is missi
 - Put the key decisions, versions, file names and gotchas for each step in that step's `notes`.
 - Set `current_stage` and `next_step`.
 - If a project already exists in Tasker but is missing steps, send an update (no `stages`) with `new_steps`. Use `after` to say which step each new one follows, so it lands in the right place.
+
+## Work and Home
+
+Tasker keeps a Home list and a Work list. A work connector only sees Work projects and ones shared with it, and projects it creates go in Work. Never put confidential company details, customer data or passwords in Tasker.

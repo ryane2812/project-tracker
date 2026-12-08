@@ -17,6 +17,7 @@ MAX_STAGE_NAME = 100
 MAX_TAG = 50
 MAX_TAGS = 20
 SOURCES = ("web", "chat", "api")
+AREAS = ("home", "work")
 
 
 class ServiceError(Exception):
@@ -86,6 +87,14 @@ def _bool(value, field):
     if value in (0, 1):
         return bool(value)
     raise Invalid(f"{field} must be true or false")
+
+
+def _area(value):
+    if value in (None, ""):
+        return "home"
+    if value not in AREAS:
+        raise Invalid("area must be home or work")
+    return value
 
 
 def _tag_key(name):
@@ -279,6 +288,8 @@ def _serialize(row, stages, tags, links=()):
         ),
         "archived": bool(row["archived"]),
         "ai_access": bool(row["ai_access"]),
+        "area": row["area"],
+        "work_share": bool(row["work_share"]),
         "logo": row["logo"] or "",
         "links": list(links),
         "status": _status(bool(row["ongoing"]), stages, row["current_stage_id"]),
@@ -295,8 +306,11 @@ def get_project(db, pid, log_limit=30):
     return p
 
 
-def list_projects(db, tag=None, archived=False, q=None, sort="order", limit=100, offset=0):
+def list_projects(db, tag=None, archived=False, q=None, sort="order", limit=100, offset=0, area=None):
     where, params = ["p.archived=?"], [1 if archived else 0]
+    if area:
+        where.append("p.area=?")
+        params.append(_area(area))
     if tag:
         where.append(
             "EXISTS (SELECT 1 FROM project_tags pt JOIN tags t ON t.id=pt.tag_id "
@@ -333,11 +347,13 @@ def list_projects(db, tag=None, archived=False, q=None, sort="order", limit=100,
     return {"projects": [_serialize(r, stages[r["id"]], tags[r["id"]], links[r["id"]]) for r in rows], "total": total}
 
 
-def list_tags(db):
+def list_tags(db, area=None):
+    params = [_area(area)] if area else []
     rows = db.execute(
         "SELECT t.name, COUNT(p.id) AS n FROM tags t "
         "JOIN project_tags pt ON pt.tag_id=t.id JOIN projects p ON p.id=pt.project_id AND p.archived=0 "
-        "GROUP BY t.id ORDER BY lower(t.name)"
+        + ("AND p.area=? " if area else "") +
+        "GROUP BY t.id ORDER BY lower(t.name)", params
     ).fetchall()
     return [{"name": r["name"], "count": r["n"]} for r in rows]
 
@@ -427,6 +443,7 @@ def create_project(db, data, source="web"):
     notes = _text(data.get("notes"), "notes")
     ongoing = _bool(data.get("ongoing", False), "ongoing")
     hoped = _date(data.get("hoped_for_date"))
+    area = _area(data.get("area"))
     archived = _bool(data.get("archived", False), "archived")
     stamp = now()
     low = db.execute("SELECT MIN(sort_order) FROM projects").fetchone()[0]
@@ -434,8 +451,8 @@ def create_project(db, data, source="web"):
     try:
         cur = db.execute(
             "INSERT INTO projects(name, next_step, notes, ongoing, hoped_for_date, sort_order, "
-            "archived, created_at, updated_at, last_activity_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (name, next_step, notes, int(ongoing), hoped, sort_order, int(archived), stamp, stamp, stamp),
+            "archived, created_at, updated_at, last_activity_at, area) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (name, next_step, notes, int(ongoing), hoped, sort_order, int(archived), stamp, stamp, stamp, area),
         )
     except sqlite3.IntegrityError:
         db.rollback()
@@ -494,6 +511,19 @@ def update_project(db, pid, data, source="web"):
             logs.append("Claude can now edit this project" if access else "Claude can no longer see this project")
         sets.append("ai_access=?")
         params.append(int(access))
+    # Which list a project is in, and what work Claude may see, are the owner's choices: web page only.
+    if "area" in data and source == "web":
+        area = _area(data["area"])
+        if area != row["area"]:
+            logs.append(f"Moved to {area.title()}")
+        sets.append("area=?")
+        params.append(area)
+    if "work_share" in data and source == "web":
+        share = _bool(data["work_share"], "work_share")
+        if share != bool(row["work_share"]):
+            logs.append("Shared with work Claude" if share else "No longer shared with work Claude")
+        sets.append("work_share=?")
+        params.append(int(share))
     if "ongoing" in data:
         ongoing = _bool(data["ongoing"], "ongoing")
         if ongoing != bool(row["ongoing"]):
@@ -1026,7 +1056,7 @@ def _import_stage_details(db, project, raw_stages, replace=False):
                 db.execute("INSERT INTO stage_tasks(stage_id, text, done, position) VALUES (?,?,?,?)", (sid, text.strip()[:500], int(done), i))
 
 
-def import_projects(db, data, overwrite=False):
+def import_projects(db, data, overwrite=False, area="home"):
     """Add projects from a JSON file (the export format, or a plain list).
 
     Existing projects are never changed or removed: a project whose name is
@@ -1060,7 +1090,10 @@ def import_projects(db, data, overwrite=False):
             if existing is not None:
                 updated.append(_overwrite_project(db, existing["id"], item, payload))
                 continue
+            payload["area"] = item.get("area") or area
             project = create_project(db, payload, "web")
+            if item.get("work_share") is True:
+                db.execute("UPDATE projects SET work_share=1 WHERE id=?", (project["id"],))
             _import_stage_details(db, project, item.get("stages") or [])
             for entry in reversed(item.get("log") or []):
                 if not isinstance(entry, dict) or not isinstance(entry.get("text"), str) or not entry["text"].strip():
@@ -1085,7 +1118,7 @@ def import_projects(db, data, overwrite=False):
 
 # ---------------------------------------------------------------- status updates
 
-def apply_status(db, data, source="web"):
+def apply_status(db, data, source="web", area="home"):
     """Apply "where we are" summaries written by an AI (or a person). Only adds and moves forward:
     nothing is removed and no notes are replaced. Unknown projects are created only when stages are given."""
     items = data if isinstance(data, list) else (data.get("status_updates") or data.get("projects")) if isinstance(data, dict) else None
@@ -1093,7 +1126,7 @@ def apply_status(db, data, source="web"):
         raise Invalid('Send {"status_updates": [ ... ]} with at least one project')
     if len(items) > 100:
         raise Invalid("At most 100 projects per update")
-    return {"results": [_status_one(db, item, source) for item in items]}
+    return {"results": [_status_one(db, item, source, _area(area)) for item in items]}
 
 
 def _loose_stage(db, pid, ref, notes):
@@ -1139,10 +1172,15 @@ def _logo_and_links(db, pid, item, source, res):
     db.commit()
 
 
-def _status_one(db, item, source):
+def status_name(item):
+    """The project an update entry is about. Access checks must use this too, so they can never disagree."""
+    return str(item.get("project") or item.get("name") or "").strip() if isinstance(item, dict) else ""
+
+
+def _status_one(db, item, source, area="home"):
     if not isinstance(item, dict):
         return {"project": "", "warnings": ["Each entry must be an object"], "changes": []}
-    name = str(item.get("project") or item.get("name") or "").strip()
+    name = status_name(item)
     res = {"project": name, "created": False, "changes": [], "warnings": []}
     if not name:
         res["warnings"].append("An entry has no project name")
@@ -1154,7 +1192,7 @@ def _status_one(db, item, source):
             res["warnings"].append("No project with that name (add a \"stages\" list to create it)")
             return res
         names = [(s.get("name") if isinstance(s, dict) else s) for s in raw_stages]
-        payload = {"name": name, "stages": names, "tags": item.get("tags") or [], "next_step": item.get("next_step") or "", "notes": item.get("overview") or item.get("notes") or ""}
+        payload = {"name": name, "stages": names, "tags": item.get("tags") or [], "next_step": item.get("next_step") or "", "notes": item.get("overview") or item.get("notes") or "", "area": area}
         if item.get("current_stage"):
             payload["current_stage"] = item["current_stage"]
         try:
@@ -1258,10 +1296,10 @@ def _status_one(db, item, source):
     return res
 
 
-def ai_context(db, pid=None):
+def ai_context(db, pid=None, area=None):
     """Plain text list of projects (or one project), steps and tasks that an AI can use to match names exactly."""
     out = ["# Current projects in Tasker (use these exact names)" if pid is None else "# This project in Tasker (use these exact names)", ""]
-    projects = list_projects(db, limit=500)["projects"] if pid is None else [{"id": _row(db, pid)["id"]}]
+    projects = list_projects(db, limit=500, area=area)["projects"] if pid is None else [{"id": _row(db, pid)["id"]}]
     for p in projects:
         full = get_project(db, p["id"], log_limit=0)
         out.append(f'## {full["name"]}' + (" (ongoing)" if full.get("ongoing") else ""))

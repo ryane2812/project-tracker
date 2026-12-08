@@ -5,7 +5,20 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const state = {
   tag: '', q: '', sort: 'order', dir: 1, rows: [], tags: [], detail: null,
   conv: null, convs: [], chatBusy: false,
+  area: savedArea(),
 };
+
+// Which list is showing, Home or Work. Each browser remembers its own choice.
+function savedArea() { try { return localStorage.getItem('tracker-area') === 'work' ? 'work' : 'home'; } catch (_) { return 'home'; } }
+function setArea(area) {
+  state.area = area; state.tag = '';
+  try { localStorage.setItem('tracker-area', area); } catch (_) { /* not remembered */ }
+  drawAreaSwitch();
+  if (route().name === 'detail') location.hash = '#/'; else render();
+}
+function drawAreaSwitch() {
+  document.querySelectorAll('.areaswitch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.area === state.area)));
+}
 
 // Let a textarea grow to fit all its text (no fixed height, no inner scrolling).
 function grow(el) {
@@ -39,6 +52,7 @@ async function api(method, path, body) {
   });
   let data = {};
   try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (res.status === 401 && data.error === 'signed_out') location.reload();   // shows the sign-in page
   if (!res.ok) {
     const err = new Error(data.message || `Request failed (${res.status})`);
     err.status = res.status; err.data = data;
@@ -99,6 +113,8 @@ function buildShell() {
     h('div', { class: 'wrap' },
       h('header', { class: 'top' },
         h('h1', {}, h('a', { href: '#/', class: 'brand' }, h('img', { src: '/static/logo.svg', alt: '', width: 36, height: 36 }), 'Tasker')),
+        h('div', { class: 'areaswitch', role: 'group', 'aria-label': 'Which projects to show' },
+          ['home', 'work'].map((a) => h('button', { type: 'button', 'data-area': a, 'aria-pressed': String(state.area === a), onclick: () => setArea(a) }, a === 'home' ? 'Home' : 'Work'))),
         h('input', { type: 'search', class: 'search', id: 'search', placeholder: 'Search projects', 'aria-label': 'Search projects',
           oninput: debounce((e) => { state.q = e.target.value.trim(); if (route().name === 'list') showList(); }, 250) }),
         h('nav', {},
@@ -132,16 +148,16 @@ function render() {
 async function showList() {
   const main = $('#main');
   try {
-    const params = new URLSearchParams({ sort: 'order', limit: '500' });
+    const params = new URLSearchParams({ sort: 'order', limit: '500', area: state.area });
     if (state.tag) params.set('tag', state.tag);
     if (state.q) params.set('q', state.q);
-    const [res, tags] = await Promise.all([api('GET', '/projects?' + params), api('GET', '/tags')]);
+    const [res, tags] = await Promise.all([api('GET', '/projects?' + params), api('GET', '/tags?area=' + state.area)]);
     state.rows = res.projects; state.tags = tags.tags;
   } catch (e) { fail(e); return; }
   if (state.tag && !state.tags.some((t) => t.name.toLowerCase() === state.tag.toLowerCase())) state.tag = '';
   main.replaceChildren(chipBar(), tableView(), cardView());
   if (!state.rows.length) main.append(h('div', { class: 'empty panel' },
-    state.q || state.tag ? 'No projects match.' : 'No projects yet. Use "+ New project" or ask the chat to plan one with you.'));
+    state.q || state.tag ? 'No projects match.' : `No ${state.area === 'work' ? 'Work' : 'Home'} projects yet. Use "+ New project" or ask the chat to plan one with you.`));
 }
 
 function chipBar() {
@@ -248,7 +264,7 @@ async function newProject() {
   if (!(await modal({ title: 'New project', body, ok: 'Create' }))) return;
   try {
     const p = await api('POST', '/projects', {
-      name: name.value, tags: tags.value, stages: stages.value.split('\n').map((s) => s.trim()).filter(Boolean),
+      name: name.value, tags: tags.value, area: state.area, stages: stages.value.split('\n').map((s) => s.trim()).filter(Boolean),
     });
     location.hash = '#/p/' + p.id;
   } catch (e) { fail(e); }
@@ -287,6 +303,11 @@ function drawDetail() {
     onchange: (e) => saveFields({ ongoing: e.target.checked }) });
   const access = h('input', { type: 'checkbox', id: 'd-claude', checked: p.ai_access ? true : null,
     onchange: (e) => saveFields({ ai_access: e.target.checked }) });
+  const share = h('input', { type: 'checkbox', id: 'd-share', checked: p.work_share ? true : null,
+    onchange: (e) => saveFields({ work_share: e.target.checked }) });
+  const area = h('select', { id: 'd-area', class: 'f-date', 'aria-label': 'Which list this project is in',
+    onchange: (e) => act(() => api('PATCH', '/projects/' + p.id, { area: e.target.value })) },
+    ['home', 'work'].map((a) => h('option', { value: a, selected: p.area === a ? true : null }, a === 'home' ? 'Home' : 'Work')));
   const next = h('input', { type: 'text', value: p.next_step, id: 'd-next', placeholder: 'What is the very next thing to do?', style: 'flex:1;min-width:0',
     onchange: (e) => saveFields({ next_step: e.target.value }) });
   const notes = h('textarea', { id: 'd-notes', class: 'overview-box', onchange: (e) => saveFields({ notes: e.target.value }) }, p.notes);
@@ -304,6 +325,8 @@ function drawDetail() {
         name, tags, date,
         h('span', { class: 'row nowrap' }, ongoing, h('label', { for: 'd-ongoing', style: 'margin:0' }, 'Ongoing')),
         h('span', { class: 'row nowrap', title: 'Let Claude see and update this project through the Claude connector' }, access, h('label', { for: 'd-claude', style: 'margin:0' }, 'Claude can edit')),
+        area,
+        p.area === 'home' ? h('span', { class: 'row nowrap', title: 'Let your work Claude see and update this Home project' }, share, h('label', { for: 'd-share', style: 'margin:0' }, 'Share with work Claude')) : null,
         h('span', { class: 'pill ' + p.status }, p.status),
         p.archived ? h('span', { class: 'pill Complete' }, 'Archived') : null,
         h('span', { class: 'small muted' }, 'Last activity ' + ago(p.last_activity_at)),
@@ -550,7 +573,7 @@ async function showArchive() {
   const listBox = h('div', {});
   const load = async () => {
     try {
-      const r = await api('GET', '/projects?archived=1&limit=500' + (q ? '&q=' + encodeURIComponent(q) : ''));
+      const r = await api('GET', '/projects?archived=1&limit=500&area=' + state.area + (q ? '&q=' + encodeURIComponent(q) : ''));
       listBox.replaceChildren(...(r.projects.length ? r.projects.map((p) => h('div', { class: 'panel pad row', style: 'margin-bottom:8px;justify-content:space-between' },
         h('div', {}, h('a', { class: 'name', href: '#/p/' + p.id }, p.name), h('div', { class: 'small muted' }, p.tags.join(', '))),
         h('div', { class: 'row' },
@@ -636,14 +659,15 @@ async function showSettings() {
         h('p', { class: 'hint' }, 'The Linkwarden token comes from the Dockge stack, not from here.')),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Tokens'),
         tokenLine('API token', s.api_token_set, 'API_TOKEN'), tokenLine('Linkwarden token', s.linkwarden_token_set, 'LINKWARDEN_TOKEN'), tokenLine('Claude connector token', s.claude_token_set, 'CLAUDE_TOKEN'),
+        tokenLine('Work Claude token', s.work_access_problem !== 'not set', 'WORK_CLAUDE_TOKEN'),
         h('p', { class: 'hint' }, 'Token values are never shown here or stored by the app. API documentation: ', h('a', { href: '/api/v1/openapi.json' }, '/api/v1/openapi.json'))),
+      passwordPanel(s),
+      workPanel(s),
       updatesPanel(),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Claude connector'),
         h('p', { class: 'hint' }, 'Lets Claude Desktop create projects and keep them updated without copy and paste. Claude only sees projects with "Claude can edit" ticked, plus ones it creates. Set CLAUDE_TOKEN in the Dockge stack first.'),
         h('div', { class: 'row', style: 'margin-top:12px' },
-          h('button', { class: 'btn', onclick: () => copyText('Claude Desktop setup', JSON.stringify({ mcpServers: { tasker: { command: 'npx',
-            args: ['-y', 'mcp-remote', location.origin + '/mcp', '--allow-http', '--header', 'Authorization:${TASKER_AUTH}'],
-            env: { TASKER_AUTH: 'Bearer PASTE_YOUR_CLAUDE_TOKEN_HERE' } } } }, null, 2)) }, 'Copy Claude Desktop setup')),
+          h('button', { class: 'btn', onclick: () => copyText('Claude Desktop setup', claudeSetup(location.origin, 'PASTE_YOUR_CLAUDE_TOKEN_HERE')) }, 'Copy Claude Desktop setup')),
         h('p', { class: 'hint' }, 'Paste it into claude_desktop_config.json (Claude Desktop > Settings > Developer > Edit Config), put your CLAUDE_TOKEN where it says, and restart Claude Desktop. Needs Node.js on that PC.')),
       h('section', { class: 'panel pad' }, h('h3', {}, 'Data'),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
@@ -662,10 +686,59 @@ async function showSettings() {
         h('p', { class: 'hint' }, 'Give any AI the instructions once (Claude Project instructions, an Open WebUI knowledge collection, a custom Ollama model). When you say "update the tracker" it replies with a block of JSON; paste it below, or use Upload AI update at the top. It only adds and moves forward: it never deletes or rewrites anything.'),
         h('div', { class: 'row' },
           h('button', { class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
-          h('button', { class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
+          h('button', { class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context?area=' + state.area)).text) }, 'Copy my project list')),
         h('label', { for: 's-status', style: 'margin-top:14px' }, 'Paste the AI\'s status update'),
         h('textarea', { id: 's-status', style: 'width:100%;min-height:140px', placeholder: '{ "status_updates": [ ... ] }' }),
         h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn primary', onclick: applyStatus }, 'Apply update')))));
+}
+
+function passwordPanel(s) {
+  const field = (id, label, auto) => {
+    const input = h('input', { type: 'password', id, autocomplete: auto, maxlength: 200 });
+    return { input, el: h('div', { class: 'field' }, h('label', { for: id }, label), input) };
+  };
+  const current = field('s-pw-current', 'Current password', 'current-password');
+  const next = field('s-pw-new', s.web_password_set ? 'New password' : 'Password (at least 8 characters)', 'new-password');
+  const again = field('s-pw-again', 'Type it again', 'new-password');
+  const send = async (value, done) => {
+    try { await api('POST', '/auth/password', { current: current.input.value, new: value }); toast(done); showSettings(); } catch (e) { fail(e); }
+  };
+  const save = () => {
+    if (!next.input.value) { toast('Type a password first'); return; }
+    if (next.input.value !== again.input.value) { toast('The two passwords do not match'); return; }
+    send(next.input.value, 'Password saved');
+  };
+  return h('section', { class: 'panel pad' }, h('h3', {}, 'Web password'),
+    h('p', { class: 'hint' }, s.web_password_set
+      ? 'On. Each device stays signed in for 30 days. Changing the password signs other devices out.'
+      : 'Off: anyone who can reach this page can see and change everything. Forgotten passwords are reset from the container console with: python -m app.auth reset'),
+    s.web_password_set ? current.el : null, next.el, again.el,
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      h('button', { class: 'btn primary', type: 'button', onclick: save }, s.web_password_set ? 'Change password' : 'Set password'),
+      s.web_password_set ? h('button', { class: 'btn', type: 'button', onclick: async () => { await api('POST', '/auth/logout'); location.reload(); } }, 'Sign out') : null,
+      s.web_password_set ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+        if (await confirmDlg('Remove the password? The page opens to anyone who can reach it, and work Claude is switched off.', 'Remove')) send('', 'Password removed');
+      } }, 'Remove password') : null));
+}
+
+function workPanel(s) {
+  const status = {
+    'not set': 'Off: set WORK_CLAUDE_TOKEN in the Dockge stack to switch it on.',
+    'no web password': 'Off until you set a web password.',
+    'same as another token': 'Off: WORK_CLAUDE_TOKEN must be different from your other tokens.',
+  }[s.work_access_problem] || 'On.';
+  return h('section', { class: 'panel pad' }, h('h3', {}, 'Work Claude'),
+    h('p', { class: 'hint' }, 'Lets Claude on your work computer see Work projects, plus Home projects you tick "Share with work Claude" on.'),
+    h('p', { class: 'tokline' }, status),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn', onclick: () => copyText('Work Claude setup',
+      claudeSetup('http://TAILSCALE_ADDRESS_OF_YOUR_SERVER:' + (location.port || '80'), 'PASTE_YOUR_WORK_CLAUDE_TOKEN_HERE')) }, 'Copy work Claude setup')),
+    h('p', { class: 'hint' }, 'On the work computer: install Tailscale and Node.js, paste this into Claude Desktop > Settings > Developer > Edit Config, fill in the two capitalised parts, and restart Claude Desktop.'));
+}
+
+function claudeSetup(origin, token) {
+  return JSON.stringify({ mcpServers: { tasker: { command: 'npx',
+    args: ['-y', 'mcp-remote', origin + '/mcp', '--allow-http', '--header', 'Authorization:${TASKER_AUTH}'],
+    env: { TASKER_AUTH: 'Bearer ' + token } } } }, null, 2);
 }
 
 function updatesPanel() {
@@ -713,7 +786,7 @@ function parseStatus(raw) {
 }
 
 async function runStatus(data) {
-  const r = await api('POST', '/status', data);
+  const r = await api('POST', '/status?area=' + state.area, data);
   const body = h('div', {}, r.results.map((x) => h('div', { style: 'margin-bottom:10px' },
     h('strong', {}, x.project || '(no name)'),
     x.changes.length ? h('div', { class: 'small' }, (x.created ? '' : 'Updated: ') + x.changes.join(', ')) : null,
@@ -738,7 +811,7 @@ async function uploadUpdate() {
     h('p', { class: 'small muted' }, 'Paste what your AI replied when you said "update the tracker", or choose the file. It only adds things and moves steps forward; it never deletes.'),
     h('div', { class: 'row', style: 'margin-bottom:10px' },
       h('button', { type: 'button', class: 'btn', onclick: async () => copyText('AI instructions', (await api('GET', '/ai-instructions')).text) }, 'Copy AI instructions'),
-      h('button', { type: 'button', class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context')).text) }, 'Copy my project list')),
+      h('button', { type: 'button', class: 'btn', onclick: async () => copyText('My project list', (await api('GET', '/ai-context?area=' + state.area)).text) }, 'Copy my project list')),
     file, h('label', { style: 'margin-top:10px' }, 'Or paste it here'), area) });
   if (!ok) return;
   let data;
@@ -754,7 +827,7 @@ async function importFile() {
   try {
     const overwrite = $('#s-overwrite').checked;
     if (overwrite && !(await confirmDlg('Replace the steps, notes and tasks of any project in the file that already exists? Ticked tasks and step notes you added are overwritten.', 'Replace'))) return;
-    const r = await api('POST', '/import' + (overwrite ? '?overwrite=1' : ''), data);
+    const r = await api('POST', '/import?area=' + state.area + (overwrite ? '&overwrite=1' : ''), data);
     const body = h('div', {}, h('p', {}, `Added ${r.created.length} project${r.created.length === 1 ? '' : 's'}.`),
       r.updated && r.updated.length ? h('p', {}, `Replaced ${r.updated.length}: ${r.updated.map((u) => u.name).join(', ')}.`) : null,
       r.skipped.length ? h('div', {}, h('p', {}, `Skipped ${r.skipped.length}:`),
@@ -861,7 +934,7 @@ function proposalCard(p) {
 }
 async function resolve(p, action, open) {
   try {
-    const r = await api('POST', `/chat/proposals/${p.id}/${action}`);
+    const r = await api('POST', `/chat/proposals/${p.id}/${action}?area=${state.area}`);
     await openConv(state.conv.id);
     if (open && r.result && r.result.project_id) { location.hash = '#/p/' + r.result.project_id; toast('Saved. Ask me anything about it.'); return; }
     if (route().name === 'list') showList();

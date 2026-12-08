@@ -26,7 +26,22 @@ The full requirements are in [SPEC.md](SPEC.md).
 3. Deploy. Updates happen by themselves: the stack includes a Watchtower that pulls each new build within about 5 minutes (put a long random `WATCHTOWER_TOKEN` in the stack's .env box). Settings > Updates > Update now checks immediately. Open `http://<server>:8080` on your LAN, or over Tailscale.
 4. Open **Settings** to check that both tokens show as "set".
 
-Do not port-forward this app or put it behind a public reverse proxy. The web app has no login on purpose; it relies on being reachable only from your LAN and Tailscale.
+Do not port-forward this app or put it behind a public reverse proxy. It is meant to be reached only from your LAN and Tailscale. The web password (below) is optional and off until you set it.
+
+### Web password
+
+Settings > Web password locks the page and all its data; each device stays signed in for 30 days. The REST API and Claude connector keep using their tokens. Forgotten password: open the container console and run `python -m app.auth reset`.
+
+### Work / Home and work Claude
+
+Every project is in the Home or Work list (switch at the top; each browser remembers its choice). To let Claude on a work computer in:
+
+1. Set a web password.
+2. Add `WORK_CLAUDE_TOKEN` to the stack (the `compose.yaml` line and a value in `.env`), then redeploy.
+3. In the Tailscale admin console, allow the work computer to reach only Tasker's port on the server. Check the other rules do not already allow more.
+4. On the work computer, install Tailscale and Node.js, then use Settings > Work Claude > Copy work Claude setup.
+
+Work Claude sees Work projects plus Home projects ticked "Share with work Claude". Never put confidential company details in Tasker.
 
 ### Linkwarden token
 

@@ -172,6 +172,13 @@ MIGRATIONS = [
       WHERE id=(SELECT project_id FROM stages WHERE id=NEW.stage_id) AND change_src()!='web';
     END;
     """,
+    # Work / Home lists, and the web page password (kept out of `settings` so it is never listed or exported).
+    """
+    ALTER TABLE projects ADD COLUMN area TEXT NOT NULL DEFAULT 'home';
+    ALTER TABLE projects ADD COLUMN work_share INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE web_auth(id INTEGER PRIMARY KEY CHECK(id=1), password_hash TEXT NOT NULL);
+    CREATE TABLE web_sessions(token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    """,
 ]
 
 

@@ -1,15 +1,20 @@
-"""The Claude connector: an MCP server (JSON-RPC over HTTP) with its own token.
+"""The Claude connector: an MCP server (JSON-RPC over HTTP) with its own tokens.
 
-Claude's token works here and nowhere else. Through it Claude sees only the projects switched on with
-"Claude can edit" (plus any project it creates, which are switched on automatically). Everything else behaves as
-if it did not exist. Nothing here can delete anything, change settings, export data or open the chat.
+These tokens work here and nowhere else. There are two:
+
+  CLAUDE_TOKEN       home Claude: projects with "Claude can edit" ticked, plus ones it creates (ticked for it).
+  WORK_CLAUDE_TOKEN  work Claude: Work projects, plus Home projects with "Share with work Claude" ticked.
+                     Projects it creates go in Work. It only works while the web page has a password.
+
+Everything else behaves as if it did not exist. Nothing here can delete anything, change settings, export data or
+open the chat.
 """
 import hmac
 import json
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import service
+from . import auth, service
 from .db import get_db
 
 bp = Blueprint("claude", __name__)
@@ -50,38 +55,62 @@ TOOLS = [
 ]
 
 
-def _authorised():
-    token = current_app.config.get("CLAUDE_TOKEN", "")
+# Which projects each token can see. Fixed SQL, never built from input.
+VISIBLE = {"home": "ai_access=1", "work": "(area='work' OR work_share=1)"}
+
+
+def work_access_problem(db):
+    """Why work Claude is switched off, or None when it works. An empty token simply means off."""
+    token = current_app.config.get("WORK_CLAUDE_TOKEN", "")
+    if not token:
+        return "not set"
+    if token in (current_app.config.get("CLAUDE_TOKEN"), current_app.config.get("API_TOKEN")):
+        return "same as another token"
+    if not auth.password_set(db):
+        return "no web password"
+    return None
+
+
+def _who():
+    """"home", "work" or None for the bearer token of this request."""
     header = request.headers.get("Authorization", "")
     given = header[7:] if header.lower().startswith("bearer ") else ""
-    return bool(token and given and hmac.compare_digest(given.encode(), token.encode()))
+    if not given:
+        return None
+    matches = lambda token: bool(token) and hmac.compare_digest(given.encode(), token.encode())
+    work = current_app.config.get("WORK_CLAUDE_TOKEN", "")
+    if matches(work):
+        # never fall through to home access with the token that lives on the work computer
+        return "work" if work_access_problem(get_db()) is None else None
+    return "home" if matches(current_app.config.get("CLAUDE_TOKEN", "")) else None
 
 
-def _shared(db):
-    return db.execute("SELECT id, name FROM projects WHERE ai_access=1 AND archived=0 ORDER BY sort_order, id").fetchall()
+def _shared(db, who):
+    return db.execute(f"SELECT id, name FROM projects WHERE {VISIBLE[who]} AND archived=0 ORDER BY sort_order, id").fetchall()
 
 
-def _find_shared(db, name):
-    return db.execute("SELECT id FROM projects WHERE ai_access=1 AND archived=0 AND lower(name)=lower(?)", (str(name or "").strip(),)).fetchone()
+def _find_shared(db, who, name):
+    return db.execute(f"SELECT id FROM projects WHERE {VISIBLE[who]} AND archived=0 AND lower(name)=lower(?)",
+                      (str(name or "").strip(),)).fetchone()
 
 
-def tool_list(db, args):
+def tool_list(db, who, args):
     out = []
-    for r in _shared(db):
+    for r in _shared(db, who):
         p = service.get_project(db, r["id"], log_limit=0)
         out.append({"project": p["name"], "current_step": (p["current_stage"] or {}).get("name"), "next_step": p["next_step"],
                     "overview": p["notes"], "status": p["status"]})
-    return json.dumps(out or [], ensure_ascii=False, indent=1) if out else "No projects are shared with you yet. You can create one with tasker_update."
+    return json.dumps(out, ensure_ascii=False, indent=1) if out else "No projects are shared with you yet. You can create one with tasker_update."
 
 
-def tool_get(db, args):
-    row = _find_shared(db, args.get("project"))
+def tool_get(db, who, args):
+    row = _find_shared(db, who, args.get("project"))
     if row is None:
         return "No shared project with that name. Use list_projects to see what is shared."
     return service.ai_context(db, row["id"])
 
 
-def tool_update(db, args):
+def tool_update(db, who, args):
     entries = list(args.get("updates") or [])
     if isinstance(args.get("update"), dict):
         entries.insert(0, args["update"])
@@ -89,13 +118,13 @@ def tool_update(db, args):
         return "Send `update` (one entry) or `updates` (a list)."
     lines = []
     for item in entries[:20]:
-        name = str((item or {}).get("project") or "").strip() if isinstance(item, dict) else ""
-        taken = db.execute("SELECT ai_access FROM projects WHERE archived=0 AND lower(name)=lower(?)", (name,)).fetchone()
-        if name and taken is not None and not taken["ai_access"]:
+        name = service.status_name(item)
+        taken = db.execute("SELECT 1 FROM projects WHERE archived=0 AND lower(name)=lower(?)", (name,)).fetchone()
+        if name and taken is not None and _find_shared(db, who, name) is None:
             lines.append(f'{name}: that name is already used by a project that is not shared with you. Choose a different name.')
             continue
-        res = service.apply_status(db, {"status_updates": [item]}, SOURCE)["results"][0]
-        if res.get("created") and res.get("id"):
+        res = service.apply_status(db, {"status_updates": [item]}, SOURCE, area=who)["results"][0]
+        if who == "home" and res.get("created") and res.get("id"):
             db.execute("UPDATE projects SET ai_access=1 WHERE id=?", (res["id"],))
             db.commit()
         text = f'{res.get("project") or name or "(no name)"}: ' + (", ".join(res["changes"]) or "nothing changed")
@@ -108,7 +137,7 @@ def tool_update(db, args):
 HANDLERS = {"list_projects": tool_list, "get_project": tool_get, "tasker_update": tool_update}
 
 
-def _rpc(db, msg):
+def _rpc(db, who, msg):
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
@@ -133,7 +162,7 @@ def _rpc(db, msg):
         if fn is None:
             return err(-32602, "Unknown tool")
         try:
-            text, is_error = fn(db, params.get("arguments") or {}), False
+            text, is_error = fn(db, who, params.get("arguments") or {}), False
         except service.ServiceError as exc:
             text, is_error = exc.message, True
         return ok({"content": [{"type": "text", "text": text}], "isError": is_error})
@@ -143,14 +172,15 @@ def _rpc(db, msg):
 @bp.post("")
 @bp.post("/")
 def rpc():
-    if not _authorised():
+    who = _who()
+    if who is None:
         return jsonify(error="unauthorized", message="A valid Claude token is required"), 401
     body = request.get_json(silent=True)
     db = get_db()
     if isinstance(body, list):
-        replies = [r for r in (_rpc(db, m) for m in body) if r is not None]
+        replies = [r for r in (_rpc(db, who, m) for m in body) if r is not None]
         return (jsonify(replies), 200) if replies else ("", 202)
-    reply = _rpc(db, body)
+    reply = _rpc(db, who, body)
     return (jsonify(reply), 200) if reply is not None else ("", 202)
 
 

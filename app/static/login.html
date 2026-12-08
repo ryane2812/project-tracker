@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tasker: sign in</title>
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="signin">
+  <form id="signin" class="panel pad">
+    <h1><span class="brand"><img src="/static/logo.svg" alt="" width="36" height="36">Tasker</span></h1>
+    <label for="password">Password</label>
+    <input type="password" id="password" autocomplete="current-password" required autofocus>
+    <p class="hint" id="problem" role="alert"></p>
+    <button class="btn primary">Sign in</button>
+    <p class="hint">This device stays signed in for 30 days.</p>
+  </form>
+</main>
+<script src="/static/login.js"></script>
+</body>
+</html>

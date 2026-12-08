@@ -11,7 +11,8 @@ import os
 
 from flask import Blueprint, current_app, jsonify, request
 
-from . import stt, chat, links, service, updatecheck
+from . import auth, stt, chat, links, service, updatecheck
+from .claude_access import work_access_problem
 from .db import get_db
 from .linkwarden import LinkwardenError
 
@@ -60,6 +61,7 @@ def make_blueprint(name, source, is_api):
                 sort=request.args.get("sort", "order"),
                 limit=limit,
                 offset=offset,
+                area=request.args.get("area"),
             )
         )
 
@@ -150,7 +152,7 @@ def make_blueprint(name, source, is_api):
 
     @bp.get("/tags")
     def tags():
-        return jsonify(tags=service.list_tags(db()))
+        return jsonify(tags=service.list_tags(db(), request.args.get("area")))
 
     # ------------------------------------------------------------ linkwarden
     @bp.get("/projects/<int:pid>/links")
@@ -176,12 +178,21 @@ def make_blueprint(name, source, is_api):
 
     @bp.post("/status")
     def status_update():
-        return jsonify(service.apply_status(db(), request.get_json(silent=True), source))
+        return jsonify(service.apply_status(db(), request.get_json(silent=True), source, request.args.get("area")))
 
     if is_api:
         return bp
 
     # ------------------------------------------------- web-UI-only routes
+    def _with_status(out):
+        """Which tokens and protections are on. Never the values."""
+        out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
+        out["claude_token_set"] = bool(current_app.config.get("CLAUDE_TOKEN"))
+        out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
+        out["web_password_set"] = auth.password_set(db())
+        out["work_access_problem"] = work_access_problem(db())
+        return out
+
     @bp.delete("/projects/<int:pid>")
     def delete_project(pid):
         service.delete_project(db(), pid)
@@ -194,18 +205,12 @@ def make_blueprint(name, source, is_api):
     @bp.get("/settings")
     def get_settings():
         out = service.get_settings(db())
-        out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
-        out["claude_token_set"] = bool(current_app.config.get("CLAUDE_TOKEN"))
-        out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
-        return jsonify(out)
+        return jsonify(_with_status(out))
 
     @bp.put("/settings")
     def put_settings():
         out = service.set_settings(db(), _body())
-        out["api_token_set"] = bool(current_app.config.get("API_TOKEN"))
-        out["claude_token_set"] = bool(current_app.config.get("CLAUDE_TOKEN"))
-        out["linkwarden_token_set"] = bool(current_app.config.get("LINKWARDEN_TOKEN"))
-        return jsonify(out)
+        return jsonify(_with_status(out))
 
     @bp.post("/settings/test-llm")
     def test_llm():
@@ -226,7 +231,7 @@ def make_blueprint(name, source, is_api):
         data = request.get_json(silent=True)
         if not isinstance(data, (dict, list)):
             raise service.Invalid("The file is not valid JSON")
-        return jsonify(service.import_projects(db(), data, overwrite=request.args.get('overwrite') in ('1', 'true', 'yes')))
+        return jsonify(service.import_projects(db(), data, overwrite=request.args.get('overwrite') in ('1', 'true', 'yes'), area=request.args.get('area') or 'home'))
 
     @bp.get("/ai-instructions")
     def ai_instructions():
@@ -236,7 +241,7 @@ def make_blueprint(name, source, is_api):
 
     @bp.get("/ai-context")
     def ai_context():
-        return jsonify(text=service.ai_context(db()))
+        return jsonify(text=service.ai_context(db(), area=request.args.get("area")))
 
     @bp.get("/projects/<int:pid>/ai-pack")
     def ai_pack(pid):
@@ -291,7 +296,7 @@ def make_blueprint(name, source, is_api):
     def proposal(proposal_id, action):
         if action not in ("confirm", "dismiss"):
             raise service.NotFound("Unknown action")
-        return jsonify(chat.resolve_proposal(db(), proposal_id, action == "confirm"))
+        return jsonify(chat.resolve_proposal(db(), proposal_id, action == "confirm", request.args.get("area")))
 
     return bp
 
